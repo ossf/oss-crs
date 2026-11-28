@@ -58,6 +58,21 @@ def _resolve_module_dockerfile(crs_path: Path, dockerfile: str) -> str:
     return str(crs_path / dockerfile)
 
 
+def yaml_quote(value: str) -> str:
+    """Quote a string as a single-line, double-quoted YAML scalar."""
+    return yaml.safe_dump(value, default_style='"', width=float("inf")).rstrip("\n")
+
+
+def create_template_env(template_dir: Path) -> Environment:
+    """Jinja environment for the compose templates, with the ``yaml_quote`` filter."""
+    env = Environment(
+        loader=FileSystemLoader(searchpath=str(template_dir)),
+        autoescape=select_autoescape(),
+    )
+    env.filters["yaml_quote"] = yaml_quote
+    return env
+
+
 def render_template(template_path: Path, context: dict) -> str:
     """Render a Jinja2 template with the given context.
 
@@ -71,10 +86,7 @@ def render_template(template_path: Path, context: dict) -> str:
     template_dir = Path(template_path).parent
     template_file = Path(template_path).name
 
-    env = Environment(
-        loader=FileSystemLoader(searchpath=str(template_dir)),
-        autoescape=select_autoescape(),
-    )
+    env = create_template_env(template_dir)
     template = env.get_template(template_file)
     rendered_content = template.render(context)
     return rendered_content

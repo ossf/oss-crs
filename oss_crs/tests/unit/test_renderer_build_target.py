@@ -5,6 +5,7 @@ Focus: the ``crs.builder_dockerfile`` value rendered into the build-target
 docker-compose file must be resolved through ``_resolve_module_dockerfile``
 so that ``oss-crs-infra:<module>`` framework references expand to the infra
 Dockerfile path instead of being treated as a path under the CRS repo.
+It also checks that builder env values come through YAML parsing unchanged.
 """
 
 from pathlib import Path
@@ -16,13 +17,15 @@ import yaml
 from oss_crs.src.templates.renderer import (
     OSS_CRS_ROOT_PATH,
     render_build_target_docker_compose,
+    yaml_quote,
 )
 
 
-def _patch_env(monkeypatch) -> None:
+def _patch_env(monkeypatch, effective_env: dict | None = None) -> None:
+    env = effective_env or {"EXAMPLE": "1"}
     monkeypatch.setattr(
         "oss_crs.src.templates.renderer.build_target_builder_env",
-        lambda **_kwargs: SimpleNamespace(effective_env={"EXAMPLE": "1"}, warnings=[]),
+        lambda **_kwargs: SimpleNamespace(effective_env=env, warnings=[]),
     )
 
 
@@ -57,8 +60,10 @@ def _make_build_config(dockerfile: str) -> SimpleNamespace:
     )
 
 
-def _render(monkeypatch, tmp_path: Path, dockerfile: str) -> dict:
-    _patch_env(monkeypatch)
+def _render(
+    monkeypatch, tmp_path: Path, dockerfile: str, effective_env: dict | None = None
+) -> dict:
+    _patch_env(monkeypatch, effective_env)
     (tmp_path / "proj").mkdir()
     (tmp_path / "repo").mkdir()
     rendered, _warnings = render_build_target_docker_compose(
@@ -111,3 +116,31 @@ def test_infra_prefix_does_not_leak_colon_into_path(monkeypatch, tmp_path, docke
 
     assert "oss-crs-infra:" not in rendered_dockerfile
     assert rendered_dockerfile.endswith("/Dockerfile")
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        pytest.param("-max_len=100 #keep", id="hash"),
+        pytest.param('{"temperature": 0.2}', id="json"),
+        pytest.param("mode: fast", id="colon-space"),
+        pytest.param('say "hi"', id="quotes"),
+        pytest.param("${HOST_ONLY_VAR}", id="interpolation"),
+        pytest.param("rocket \U0001f680", id="non-bmp"),
+    ],
+)
+def test_env_values_are_not_reparsed_as_yaml(monkeypatch, tmp_path, value):
+    """Builder env values must reach compose verbatim, even when they look like YAML."""
+    parsed = _render(
+        monkeypatch,
+        tmp_path,
+        "oss-crs/builder.Dockerfile",
+        effective_env={"EXTRA_ARGS": value},
+    )
+    [(_name, svc)] = list(parsed["services"].items())
+    assert svc["environment"] == [f"EXTRA_ARGS={value}"]
+
+
+def test_yaml_quote_keeps_long_values_on_one_line():
+    value = " ".join(["word"] * 40)
+    assert yaml_quote(value) == f'"{value}"'

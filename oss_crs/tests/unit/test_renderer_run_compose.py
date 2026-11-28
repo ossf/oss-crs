@@ -353,6 +353,49 @@ def test_sidecar_emits_project_base_image_env_var(monkeypatch, tmp_path: Path) -
     assert "PROJECT_BASE_IMAGE=project-image:latest" in env_list
 
 
+@pytest.mark.parametrize(
+    "value",
+    [
+        pytest.param("-max_len=100 #keep", id="hash"),
+        pytest.param('{"temperature": 0.2}', id="json"),
+        pytest.param("mode: fast", id="colon-space"),
+        pytest.param('say "hi"', id="quotes"),
+        pytest.param("${HOST_ONLY_VAR}", id="interpolation"),
+        pytest.param("rocket \U0001f680", id="non-bmp"),
+    ],
+)
+def test_env_values_are_not_reparsed_as_yaml(
+    monkeypatch, tmp_path: Path, value: str
+) -> None:
+    """Module and builder-sidecar env values reach compose verbatim.
+
+    Left unquoted, ``a #b`` loses everything from the ``#`` on and ``k: v``
+    turns the list entry into a mapping that docker compose rejects.
+    """
+    _patch_renderer(
+        monkeypatch,
+        build_env_fn=lambda **_kwargs: SimpleNamespace(
+            effective_env={"EXTRA_ARGS": value}, warnings=[]
+        ),
+    )
+    crs_compose = _make_crs_compose(tmp_path, [_make_crs(tmp_path, "crs-plain")])
+
+    rendered, _warnings = render_run_crs_compose_docker_compose(
+        crs_compose=crs_compose,
+        tmp_docker_compose=SimpleNamespace(dir=tmp_path / "tmp-compose"),
+        crs_compose_name="proj",
+        target=_make_target(tmp_path),
+        run_id="run-1",
+        build_id="build-1",
+        sanitizer="address",
+        sidecar_env={"EXTRA_ARGS": value},
+    )
+
+    services = yaml.safe_load(rendered)["services"]
+    assert services["crs-plain_patcher"]["environment"] == [f"EXTRA_ARGS={value}"]
+    assert f"EXTRA_ARGS={value}" in services["oss-crs-builder-sidecar"]["environment"]
+
+
 def test_sidecars_mount_per_crs_log_dir_for_api_logging(
     monkeypatch, tmp_path: Path
 ) -> None:

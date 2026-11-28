@@ -26,7 +26,7 @@ services:
     image: {{ run_module_image(crs.name, module_name, module_config) }}
     environment:
 {%- for env_key, env_value in module_envs[crs.name + "_" + module_name].items() %}
-      - {{ env_key }}={{ env_value }}
+      - {{ (env_key ~ "=" ~ env_value) | yaml_quote }}
 {%- endfor %}
 {%- if llm_context is defined and llm_context.mode == "internal" %}
     depends_on:
@@ -338,7 +338,7 @@ services:
       - FUZZING_LANGUAGE={{ target_env.language }}
 {%- if sidecar_env is defined %}
 {%- for key, value in sidecar_env.items() %}
-      - {{ key }}={{ value }}
+      - {{ (key ~ "=" ~ value) | yaml_quote }}
 {%- endfor %}
 {%- endif %}
     healthcheck:
