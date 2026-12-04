@@ -38,9 +38,11 @@ class LocalCRSUtils(CRSUtils):
 
     def download_source(self, source_type: SourceType, dst_path: Path) -> None:
         if source_type == SourceType.FUZZ_PROJ:
-            src = _FUZZ_PROJ_MOUNT
+            raw = os.environ.get("OSS_CRS_FUZZ_PROJ")
+            src = Path(raw) if raw else _FUZZ_PROJ_MOUNT
         elif source_type == SourceType.TARGET_SOURCE:
-            src = _TARGET_SOURCE_MOUNT
+            raw = os.environ.get("OSS_CRS_TARGET_SOURCE")
+            src = Path(raw) if raw else _TARGET_SOURCE_MOUNT
         else:
             raise ValueError(f"Unsupported source type: {source_type}")
 
@@ -159,7 +161,30 @@ class LocalCRSUtils(CRSUtils):
 
         return ret
 
+    def _resolve_service_url_override(self, service_name: str) -> str | None:
+        env_key = f"OSS_CRS_SERVICE_URL_{service_name.upper().replace('-', '_')}"
+        explicit = os.environ.get(env_key)
+        if explicit:
+            return explicit.rstrip("/")
+
+        builder_name = os.environ.get("BUILDER_MODULE", "builder-sidecar")
+        if service_name == builder_name or service_name == "builder-sidecar":
+            builder_url = os.environ.get("OSS_CRS_BUILDER_SIDECAR_URL")
+            if builder_url:
+                return builder_url.rstrip("/")
+
+        runner_name = os.environ.get("RUNNER_MODULE", "runner-sidecar")
+        if service_name == runner_name or service_name == "runner-sidecar":
+            runner_url = os.environ.get("OSS_CRS_RUNNER_SIDECAR_URL")
+            if runner_url:
+                return runner_url.rstrip("/")
+
+        return None
+
     def _get_service_url(self, service_name: str) -> str:
+        override = self._resolve_service_url_override(service_name)
+        if override:
+            return override
         domain = self.get_service_domain(service_name)
         return f"http://{domain}:8080"
 
