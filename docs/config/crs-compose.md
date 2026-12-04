@@ -176,6 +176,8 @@ Specifies the Docker registry URL to pull/push CRS images.
 docker_registry: ghcr.io/my-org
 ```
 
+> **Note:** When `crs compose` commands are run with `--build-cache`, target base-image builds use this registry as an external BuildKit layer cache (imported from and exported to `<registry>/<target>:buildcache`). This lets rebuilds reuse unchanged layers on other hosts or after a local build-cache prune. Cache export pushes to the registry, so the registry must be writable by whoever runs the build.
+
 ---
 
 ### `oss_crs_infra` (required)

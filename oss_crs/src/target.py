@@ -269,7 +269,18 @@ class Target:
         *,
         force_rebuild: bool = False,
         console: Console | None = None,
+        docker_registry: Optional[str] = None,
     ) -> str | None:
+        """Build the target base image and return its tag (None on failure).
+
+        Args:
+            force_rebuild: Rebuild even when the image exists locally, and
+                bypass all layer caches.
+            console: Optional console for progress output.
+            docker_registry: When set, the build imports and exports an
+                external BuildKit registry layer cache so rebuilds reuse
+                unchanged layers instead of building from scratch.
+        """
         if self._has_repo and not self.init_repo():
             return None
         repo_hash = self.get_repo_hash()
@@ -289,7 +300,10 @@ class Target:
 
             def task_fn(progress):
                 return self.__build_docker_image_with_repo(
-                    image_tag, progress, no_cache=force_rebuild
+                    image_tag,
+                    progress,
+                    no_cache=force_rebuild,
+                    docker_registry=docker_registry,
                 )
 
             head_items = [
@@ -305,7 +319,10 @@ class Target:
 
             def task_fn(progress):
                 return self.__build_docker_image_plain(
-                    image_tag, progress, no_cache=force_rebuild
+                    image_tag,
+                    progress,
+                    no_cache=force_rebuild,
+                    docker_registry=docker_registry,
                 )
 
             head_items = [
@@ -510,12 +527,37 @@ class Target:
             self.repo_hash = hasher.hexdigest()[:12]
             return self.repo_hash
 
+    def _buildx_cache_flags(
+        self, docker_registry: Optional[str], *, no_cache: bool
+    ) -> list[str]:
+        """Buildx flags for an external registry-backed BuildKit layer cache.
+
+        When ``docker_registry`` is set, the build imports and exports a
+        registry cache at ``<registry>/<target>:buildcache`` so rebuilds on a
+        fresh host, after a local build-cache prune, or with a new repo hash
+        reuse unchanged layers (base OS, dependency installs) instead of
+        building from scratch. ``mode=max`` also caches intermediate stages.
+
+        A forced rebuild (``no_cache``) bypasses caching entirely, so no
+        cache flags are emitted in that case.
+        """
+        if no_cache or not docker_registry:
+            return []
+        cache_ref = f"{docker_registry.rstrip('/')}/{self.name}:buildcache"
+        return [
+            "--cache-from",
+            f"type=registry,ref={cache_ref}",
+            "--cache-to",
+            f"type=registry,ref={cache_ref},mode=max",
+        ]
+
     def __build_docker_image_with_repo(
         self,
         image_tag: str,
         progress: MultiTaskProgress,
         *,
         no_cache: bool = False,
+        docker_registry: Optional[str] = None,
     ) -> "TaskResult":
         # Keep generated Dockerfile in a stable work_dir location (not /tmp),
         # and clean it up explicitly after build.
@@ -547,7 +589,6 @@ class Target:
             added_dockerfile += ("COPY . /OSS_CRS_PROJ_PATH\n").encode()
             tmp_dockerfile.write_bytes(added_dockerfile)
 
-            # TODO: We might need to consider cache options here later.
             cmd = [
                 "docker",
                 "buildx",
@@ -566,6 +607,7 @@ class Target:
                 cmd[3:3] = ["--platform", "linux/arm64"]
             if no_cache:
                 cmd.insert(3, "--no-cache")
+            cmd[3:3] = self._buildx_cache_flags(docker_registry, no_cache=no_cache)
             return progress.run_command_with_streaming_output(
                 cmd=cmd,
                 cwd=self.work_dir,
@@ -579,6 +621,7 @@ class Target:
         progress: MultiTaskProgress,
         *,
         no_cache: bool = False,
+        docker_registry: Optional[str] = None,
     ) -> "TaskResult":
         """Build docker image without a repo overlay.
 
@@ -610,6 +653,7 @@ class Target:
                 cmd[3:3] = ["--platform", "linux/arm64"]
             if no_cache:
                 cmd.insert(3, "--no-cache")
+            cmd[3:3] = self._buildx_cache_flags(docker_registry, no_cache=no_cache)
             return progress.run_command_with_streaming_output(
                 cmd=cmd,
                 cwd=self.work_dir,
