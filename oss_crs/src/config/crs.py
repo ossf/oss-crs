@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: MIT
+import re
 from pathlib import Path
 from enum import Enum
 from typing import Optional, Set
@@ -211,6 +212,14 @@ VALID_REQUIRED_INPUT_NAMES: set[str] = {
     "patch",
 }
 
+# Accepted shape for a required_llms entry: a LiteLLM model name / alias
+# (model_name in a litellm config, or an OpenAI-compatible model id such as
+# "gpt-4o", "us.anthropic.claude-3-7-sonnet", "llama3.2:latest", or
+# "registry.io/org/model"). Whitespace, empty strings, URLs, and control
+# characters never appear in real model names and would only surface later as
+# a confusing "not defined in the LiteLLM config" launch failure.
+LLM_MODEL_NAME_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._\-/:+~@]*$")
+
 
 class CRSConfig(BaseModel):
     """Root configuration for a CRS."""
@@ -273,10 +282,30 @@ class CRSConfig(BaseModel):
     @field_validator("required_llms")
     @classmethod
     def validate_required_llms(cls, v: Optional[list[str]]) -> Optional[list[str]]:
-        # TODO: Add specific validation for LLM names if needed
         if v is None:
             return v
-        return list(set(v))
+        invalid: list[str] = []
+        names: list[str] = []
+        for name in v:
+            stripped = name.strip()
+            # "//" only ever appears in URLs (e.g. an accidentally pasted
+            # base_url); real model names never contain consecutive slashes.
+            if (
+                not stripped
+                or "//" in stripped
+                or not LLM_MODEL_NAME_PATTERN.match(stripped)
+            ):
+                invalid.append(name)
+                continue
+            names.append(stripped)
+        if invalid:
+            raise ValueError(
+                f"Invalid LLM model names: {sorted(set(invalid))}. "
+                "Each entry must be a non-empty model name/alias with no "
+                "whitespace or URLs, starting with an alphanumeric and using "
+                "only characters from [A-Za-z0-9._-/:+~@]"
+            )
+        return list(set(names))
 
     @field_validator("required_inputs")
     @classmethod

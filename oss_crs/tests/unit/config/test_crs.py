@@ -202,6 +202,67 @@ class TestRequiredEnvs:
         assert config.required_envs == []
 
 
+class TestRequiredLLMs:
+    """Tests for required_llms model-name validation."""
+
+    def test_none_by_default(self):
+        """required_llms defaults to None when not specified."""
+        config = CRSConfig.from_dict(_minimal_crs_config())
+        assert config.required_llms is None
+
+    def test_accepts_real_world_model_names(self):
+        """Common LiteLLM model_name/alias shapes are accepted."""
+        names = [
+            "gpt-4o",
+            "gpt-5.2-pro-2025-12-11",
+            "us.anthropic.claude-3-7-sonnet",
+            "llama3.2:latest",
+            "kimi-k2:1m",
+            "registry.io/org/model",
+            "gemini-2.5-pro-preview-05-06",
+        ]
+        config = CRSConfig.from_dict(_minimal_crs_config(required_llms=names))
+        assert set(config.required_llms or []) == set(names)
+
+    def test_strips_surrounding_whitespace(self):
+        """Accidental whitespace around a name is normalized away."""
+        config = CRSConfig.from_dict(
+            _minimal_crs_config(required_llms=["  gpt-4o ", "gpt-4o"])
+        )
+        assert config.required_llms == ["gpt-4o"]
+
+    def test_removes_duplicates(self):
+        """Duplicate model names are removed."""
+        config = CRSConfig.from_dict(
+            _minimal_crs_config(required_llms=["gpt-4o", "claude-x", "gpt-4o"])
+        )
+        assert len(config.required_llms or []) == 2
+
+    def test_empty_list_accepted(self):
+        """required_llms=[] is valid and distinct from None."""
+        config = CRSConfig.from_dict(_minimal_crs_config(required_llms=[]))
+        assert config.required_llms == []
+
+    @pytest.mark.parametrize(
+        "bad_name",
+        [
+            "",  # empty
+            "   ",  # whitespace only
+            "gpt 4 turbo",  # inner whitespace
+            "http://proxy.example.com/v1/models",  # pasted URL
+            "proxy.example.com//models",  # consecutive slashes
+            "/leading-slash",  # not alphanumeric first
+            "model;rm -rf",  # shell-ish punctuation + whitespace
+            "gpt-4o,claude-x",  # comma-joined list
+            "gpt-4o\tvariant",  # control character
+        ],
+    )
+    def test_rejects_invalid_names(self, bad_name: str):
+        """Malformed model names fail at config parse time, not at launch."""
+        with pytest.raises(ValidationError, match="Invalid LLM model names"):
+            CRSConfig.from_dict(_minimal_crs_config(required_llms=["gpt-4o", bad_name]))
+
+
 class TestCRSTypeProperties:
     """Tests for CRSConfig type-based properties."""
 
