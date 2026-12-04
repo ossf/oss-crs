@@ -5,10 +5,10 @@ Tests volume mount definitions in build-target and run-crs-compose templates.
 """
 
 import pytest
-from jinja2 import Environment, FileSystemLoader
 from pathlib import Path
 
 from oss_crs.src.constants import OSS_CRS_INFRA_SIDECAR_IMAGES
+from oss_crs.src.templates.renderer import create_template_env
 
 
 TEMPLATES_DIR = Path(__file__).parent.parent.parent / "src" / "templates"
@@ -17,7 +17,7 @@ TEMPLATES_DIR = Path(__file__).parent.parent.parent / "src" / "templates"
 @pytest.fixture
 def jinja_env():
     """Create Jinja2 environment for template testing."""
-    return Environment(loader=FileSystemLoader(str(TEMPLATES_DIR)))
+    return create_template_env(TEMPLATES_DIR)
 
 
 def _build_target_context(

@@ -4,7 +4,7 @@ services:
     shm_size: 2g
     environment:
 {%- for key, value in effective_env.items() %}
-      - {{ key }}={{ value }}
+      - {{ (key ~ "=" ~ value) | yaml_quote }}
 {%- endfor %}
     build:
       context: {{ crs.path }}
