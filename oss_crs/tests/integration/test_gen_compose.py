@@ -297,12 +297,35 @@ class TestGenComposeCommand:
         with open(output_file) as f:
             data = yaml.safe_load(f)
 
+        from oss_crs.src.config.crs_compose import COMPOSE_RESERVED_KEYS
         from oss_crs.src.cpuset import parse_cpuset
 
         infra_cpus = parse_cpuset(data["oss_crs_infra"]["cpuset"])
         total_cpus = len(infra_cpus)
         for key in data:
-            if key not in {"run_env", "docker_registry", "oss_crs_infra", "llm_config"}:
+            if key not in COMPOSE_RESERVED_KEYS:
                 total_cpus += len(parse_cpuset(data[key]["cpuset"]))
 
         assert total_cpus == 24
+
+    def test_error_conflicting_litellm_flags(self, cli_runner, tmp_dir):
+        """Reject --litellm-external together with --litellm-proxy."""
+        output_file = tmp_dir / "output.yaml"
+
+        result = cli_runner(
+            "gen-compose",
+            "--example",
+            "crs-claude-code",
+            "--litellm-external",
+            "MY_URL",
+            "MY_KEY",
+            "--litellm-proxy",
+            "MY_KEY",
+            "openai",
+            "--compose-output",
+            str(output_file),
+        )
+
+        assert result.returncode != 0
+        assert "cannot be used together" in result.stderr
+        assert not output_file.exists()
