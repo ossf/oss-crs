@@ -1630,6 +1630,14 @@ class CRSCompose:
                     names.add(spec.name)
         return names
 
+    @staticmethod
+    def _ignore_hidden_and_symlinks(directory: str, names: list[str]) -> set[str]:
+        return {
+            name
+            for name in names
+            if name.startswith(".") or os.path.islink(os.path.join(directory, name))
+        }
+
     def _copy_forward_artifact_sources(
         self,
         *,
@@ -1653,8 +1661,7 @@ class CRSCompose:
                     dst_dir,
                     dirs_exist_ok=True,
                     copy_function=shutil.copy2,
-                    ignore=shutil.ignore_patterns(".*"),
-                    symlinks=False,
+                    ignore=self._ignore_hidden_and_symlinks,
                 )
                 copied_counts[artifact_dir] = count
             records.append(
@@ -2485,17 +2492,16 @@ class CRSCompose:
                     dst_dir,
                     dirs_exist_ok=True,
                     copy_function=shutil.copy2,
-                    ignore=shutil.ignore_patterns(".*"),
-                    symlinks=False,
+                    ignore=self._ignore_hidden_and_symlinks,
                 )
             else:
                 # Flat types (povs, seeds) are hash-named files; subdirectories
                 # would break the consumers' flat-listing assumption.
                 for f in artifact_input.directory.iterdir():
                     if (
-                        f.is_file()
+                        not f.name.startswith(".")
                         and not f.is_symlink()
-                        and not f.name.startswith(".")
+                        and f.is_file()
                     ):
                         shutil.copy2(f, dst_dir / f.name)
 
