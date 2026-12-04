@@ -69,7 +69,7 @@ These items are the highest-priority incomplete features, critical for making en
 |---|---|---|
 | Env var name/value validation in `crs.yaml` | TODO | Disallow pre-defined env vars from being overridden |
 | Docker registry URL validation | TODO | More robust URL format checks |
-| LLM model name validation | TODO | Validate model names against LiteLLM config before launch |
+| LLM model name validation | Done | Name format validated at CRS config parse time; existence checked against LiteLLM config / external endpoint before launch |
 | Version string validation | TODO | Stricter parsing of CRS version identifiers |
 
 ---
