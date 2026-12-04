@@ -48,6 +48,17 @@ def add_common_arguments(parser):
         action="store_true",
     )
     parser.add_argument(
+        "--build-cache",
+        required=False,
+        default=False,
+        action="store_true",
+        help=(
+            "Use the compose file's docker_registry as an external BuildKit "
+            "layer cache for target base-image builds (import and export to "
+            "<registry>/<target>:buildcache). Requires push access."
+        ),
+    )
+    parser.add_argument(
         "--extra-ca-certs",
         type=Path,
         required=False,
@@ -942,6 +953,7 @@ def cli() -> bool | int:
         skip_crs_init=skip_crs_init,
         offline=args.offline,
         extra_ca_certs=args.extra_ca_certs,
+        build_cache=args.build_cache,
     )
 
     if args.command == "prepare":

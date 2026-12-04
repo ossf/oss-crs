@@ -40,6 +40,7 @@ stricter subset of Keep a Changelog).
 - `bug-finding-triage` and `seed-filter` CRS types — post-processor CRS that read from the main exchange dir and write triaged/filtered results to a separate processed exchange dir, which non-processor CRS mount as `FETCH_DIR`
 - `oss-crs-processed-exchange` sidecar — automatically injected when the compose includes a triage or seed-filter CRS; collects post-processor submit dirs into `PROCESSED_EXCHANGE_DIR`
 - crs-atlantis-triage, crs-clusterfuzz-triage, and crs-roboduck-triage to registry/ and example/ (bug-finding-triage)
+- `--build-cache` flag for `oss-crs` commands: target base-image builds (`Target.build_docker_image`) import and export a BuildKit registry layer cache at `<docker_registry>/<target>:buildcache` (`mode=max`), so rebuilds on a fresh host, after a local build-cache prune, or with a new repo hash reuse unchanged layers instead of building from scratch. Requires push access to the compose file's `docker_registry`; disabled by default, and force-rebuilds still bypass all caches.
 - crs-atlantis-ensemble to registry/ and example/ (seed-filter)
 - `--incremental-build` flag for `oss-crs build-target` and `oss-crs run` — creates Docker snapshots of compiled builder images for faster rebuilds across runs
 - Framework-injected builder and runner sidecars during run phase — CRS developers no longer declare them in `crs.yaml`

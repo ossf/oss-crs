@@ -194,6 +194,7 @@ class CRSCompose:
         skip_crs_init: bool = False,
         offline: bool = False,
         extra_ca_certs: Optional[Path] = None,
+        build_cache: bool = False,
     ) -> "CRSCompose":
         config = CRSComposeConfig.from_yaml_file(compose_file)
         return cls(
@@ -202,6 +203,7 @@ class CRSCompose:
             skip_crs_init=skip_crs_init,
             offline=offline,
             extra_ca_certs=extra_ca_certs,
+            build_cache=build_cache,
         )
 
     def __init__(
@@ -211,9 +213,11 @@ class CRSCompose:
         skip_crs_init: bool = False,
         offline: bool = False,
         extra_ca_certs: Optional[Path] = None,
+        build_cache: bool = False,
     ):
         hash = config.md5_hash()
         self.config = config
+        self.build_cache = build_cache
         self.extra_ca_certs = resolve_extra_ca_certs(
             extra_ca_certs, config.extra_ca_certs
         )
@@ -1012,6 +1016,16 @@ class CRSCompose:
             return TaskResult(success=False, error=error)
         return TaskResult(success=True)
 
+    def target_build_cache_registry(self) -> Optional[str]:
+        """Registry used as external BuildKit cache for target base-image builds.
+
+        Returns None unless ``build_cache`` was enabled and the compose config
+        defines a docker registry.
+        """
+        if not self.build_cache:
+            return None
+        return self.config.docker_registry or None
+
     def build_target(
         self,
         target: Target,
@@ -1034,7 +1048,9 @@ class CRSCompose:
         # Normalize build_id at library boundary; generate timestamp-based ID if not provided
         build_id = normalize_run_id(build_id) if build_id else generate_run_id()
 
-        target_base_image = target.build_docker_image()
+        target_base_image = target.build_docker_image(
+            docker_registry=self.target_build_cache_registry()
+        )
         if target_base_image is None:
             return False
 

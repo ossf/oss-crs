@@ -123,7 +123,9 @@ def ensure_coverage_build(
     if (cov_build_dir / "coverage-build").is_dir():
         return True
 
-    target_base_image = target.build_docker_image()
+    target_base_image = target.build_docker_image(
+        docker_registry=compose.target_build_cache_registry()
+    )
     if target_base_image is None:
         return False
 
