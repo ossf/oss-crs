@@ -14,6 +14,15 @@ from ..memory import parse_memory
 from .mcp import mcp_gateway_name, validate_mcp_server_name
 
 CRS_ENTRY_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")
+COMPOSE_RESERVED_KEYS: frozenset[str] = frozenset(
+    {
+        "run_env",
+        "docker_registry",
+        "oss_crs_infra",
+        "llm_config",
+        "extra_ca_certs",
+    }
+)
 
 
 class CRSSource(BaseModel):
@@ -283,15 +292,10 @@ class CRSComposeConfig(BaseModel):
                     }
                 }
 
-        reserved_keys = {
-            RUN_ENV,
-            DOCKER_REGISTRY,
-            OSS_CRS_INFRA,
-            LLM_CONFIG,
-            EXTRA_CA_CERTS,
-        }
         crs_entries = {
-            key: value for key, value in data.items() if key not in reserved_keys
+            key: value
+            for key, value in data.items()
+            if key not in COMPOSE_RESERVED_KEYS
         }
 
         payload: dict[str, Any] = {

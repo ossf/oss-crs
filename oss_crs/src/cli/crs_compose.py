@@ -8,7 +8,7 @@ import argparse
 from pathlib import Path
 from dotenv import load_dotenv
 from ..crs_compose import ArtifactInput, CRSCompose, RUN_ARTIFACT_INPUT_SPECS
-from ..config.crs_compose import CRSComposeConfig
+from ..config.crs_compose import COMPOSE_RESERVED_KEYS, CRSComposeConfig
 from ..target import Target
 from ..constants import WEBUI_CONTAINER_NAME, WEBUI_DEFAULT_PORT
 from ..utils import get_console, log_success, log_error, log_warning, log_dim
@@ -674,19 +674,29 @@ def init_target_from_args(
     )
 
 
+def _repo_root() -> Path:
+    return Path(__file__).resolve().parents[3]
+
+
 def _handle_gen_compose(args) -> bool:
     """Handle the gen-compose command."""
     import yaml
     from ..cpuset import parse_cpuset, scale_cpusets, default_cpu_allocation
     from ..memory import parse_memory, scale_memory, default_memory_allocation
 
+    if args.litellm_external and args.litellm_proxy:
+        raise ValueError(
+            "--litellm-external and --litellm-proxy cannot be used together"
+        )
+
     # 1. Resolve template from example name
-    example_dir = Path(__file__).resolve().parents[3] / "example" / args.example
+    repo_root = _repo_root()
+    example_dir = repo_root / "example" / args.example
     template_path = example_dir / "compose.yaml"
     if not template_path.exists():
         available = sorted(
             d.name
-            for d in (Path(__file__).resolve().parents[3] / "example").iterdir()
+            for d in (repo_root / "example").iterdir()
             if d.is_dir() and (d / "compose.yaml").exists()
         )
         raise ValueError(
@@ -697,14 +707,25 @@ def _handle_gen_compose(args) -> bool:
     # 2. Load as raw dict
     with open(template_path) as f:
         data = yaml.safe_load(f)
+    if not isinstance(data, dict):
+        raise ValueError(
+            f"Invalid compose template at {template_path}: expected YAML mapping"
+        )
 
-    reserved_keys = {"run_env", "docker_registry", "oss_crs_infra", "llm_config"}
-    crs_names = [k for k in data if k not in reserved_keys]
-    infra = data.get("oss_crs_infra", {})
+    crs_names = [k for k in data if k not in COMPOSE_RESERVED_KEYS]
+    infra = data.get("oss_crs_infra") or {}
+    if not isinstance(infra, dict):
+        raise ValueError(
+            f"Invalid compose template at {template_path}: 'oss_crs_infra' must be a mapping"
+        )
+
+    def _entry_dict(name: str) -> dict:
+        val = data.get(name)
+        return val if isinstance(val, dict) else {}
 
     # 3. CPU handling
     has_cpusets = "cpuset" in infra or any(
-        "cpuset" in data.get(n, {}) for n in crs_names
+        "cpuset" in _entry_dict(n) for n in crs_names
     )
 
     if args.cpus:
@@ -714,8 +735,9 @@ def _handle_gen_compose(args) -> bool:
             allocations = {}
             allocations["oss_crs_infra"] = len(parse_cpuset(infra.get("cpuset", "0")))
             for name in crs_names:
-                entry = data.get(name, {})
-                allocations[name] = len(parse_cpuset(entry.get("cpuset", "0")))
+                allocations[name] = len(
+                    parse_cpuset(_entry_dict(name).get("cpuset", "0"))
+                )
             scaled = scale_cpusets(allocations, args.cpus)
         else:
             # No cpusets in template — use default allocation
@@ -736,9 +758,7 @@ def _handle_gen_compose(args) -> bool:
         )
 
     # 4. Memory handling
-    has_memory = "memory" in infra or any(
-        "memory" in data.get(n, {}) for n in crs_names
-    )
+    has_memory = "memory" in infra or any("memory" in _entry_dict(n) for n in crs_names)
 
     if args.memory:
         parse_memory(args.memory)  # validate format
@@ -746,8 +766,7 @@ def _handle_gen_compose(args) -> bool:
             mem_allocations = {}
             mem_allocations["oss_crs_infra"] = infra.get("memory", "1G")
             for name in crs_names:
-                entry = data.get(name, {})
-                mem_allocations[name] = entry.get("memory", "1G")
+                mem_allocations[name] = _entry_dict(name).get("memory", "1G")
             scaled_mem = scale_memory(mem_allocations, args.memory)
         else:
             scaled_mem = default_memory_allocation(crs_names, args.memory)
@@ -838,14 +857,7 @@ def _resolve_litellm_config_path(data: dict, example_dir: Path) -> "Path | None"
     path = Path(config_path)
     if not path.is_absolute():
         # config_path in examples is relative to repo root (e.g. ./example/foo/litellm-config.yaml)
-        repo_root = (
-            example_dir.parents[0].parent
-            if "example" in example_dir.parts
-            else example_dir
-        )
-        # Walk up from example_dir to find repo root (directory containing "example/")
-        repo_root = Path(__file__).resolve().parents[3]
-        path = (repo_root / config_path).resolve()
+        path = (_repo_root() / config_path).resolve()
 
     return path
 
