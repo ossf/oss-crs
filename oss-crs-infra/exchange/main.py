@@ -73,6 +73,12 @@ def sync_once(created_dirs: set[str], warned_types: set[str]) -> None:
                     continue
                 if not _is_safe_name(f_entry.name):
                     continue
+                # Skip dotfiles: libCRS submits via rsync, which writes a
+                # `.<name>.XXXXXX` temp file beside the destination and renames
+                # it when complete. Copying it mid-write would exchange a
+                # partial file that is never replaced.
+                if f_entry.name.startswith("."):
+                    continue
 
                 dst = dst_dir / f_entry.name
                 if dst.exists():
