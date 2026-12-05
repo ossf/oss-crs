@@ -249,6 +249,14 @@ my-crs:
     # This will load a CRS defined at @my-crs/oss-crs/crs.yaml
 ```
 
+A `url` source is cloned once into `crs_src/<crs-name>` next to the work
+directory and reused by later `prepare` runs, which fetch `ref` and reset to it.
+If you change `url` for an existing entry (for example to point at a fork), the
+next run re-points the checkout's `origin` to the new URL before fetching and
+prints a warning. Spellings of the same URL with or without a trailing `/` or
+`.git` count as unchanged. With `--offline` nothing can be fetched, so a
+checkout whose `origin` differs from `url` is an error instead.
+
 **Example with Local Path:**
 ```yaml
 my-local-crs:
