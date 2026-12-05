@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 """Clean command for oss-crs: remove Docker images and work-directory artifacts."""
 
+import argparse
 import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -354,3 +355,10 @@ def add_clean_command(
     _add_clean_flags(run_p)
     add_common_arguments_fn(run_p)
     _add_optional_target_args(run_p)
+
+    parent_dests = {action.dest for action in clean._actions}
+    for sub in (prep, bt, run_p):
+        for action in sub._actions:
+            if action.dest in parent_dests:
+                action.default = argparse.SUPPRESS
+                action.required = False

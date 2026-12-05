@@ -16,6 +16,7 @@ stricter subset of Keep a Changelog).
 - `libCRS` `apply_patch_build`: builder-side errors returned before a `rebuild_id` is assigned are now written to `<response_dir>/stderr.log` instead of being dropped. The public signature (`apply_patch_build(patch_path, response_dir, ...)`) and the positional shell form (`apply-patch-build <patch> <response_dir>`) are unchanged; `apply_patch_test` and `run-pov` are likewise unchanged.
 - Added per-CRS token tracking (`prompt_tokens`/`completion_tokens`) alongside dollar spend.
 - Added support for MCP servers via the LiteLLM gateway which are accessible via libCRS mcp.
+- `oss-crs clean`: `--work-dir`, `--compose-file`, `--artifacts`, `-y` and the target path flags given before the `prepare`/`build-target`/`run` subcommand are no longer reset to their defaults, so `oss-crs clean --work-dir <dir> run ...` now cleans `<dir>` instead of the default work directory.
 - Command output shown in error, timeout and interrupt panels is now cut to its last 100 lines so a noisy CRS no longer floods the terminal. For `oss-crs run`, the notice about omitted lines also prints the run's logs directory where the full output is saved.
 
 ### Added

@@ -7,11 +7,16 @@ Verifies that:
 3. All expected image patterns are correctly matched.
 """
 
+import argparse
 import docker.errors
 import json
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import pytest
+
+from oss_crs.src.cli.clean import add_clean_command
+from oss_crs.src.cli.crs_compose import add_common_arguments
 from oss_crs.src.cli.discovery import (
     discover_build_target_images,
     discover_infra_images,
@@ -925,3 +930,48 @@ class TestGetBakeImageTags:
             result = crs.get_bake_image_tags()
 
         assert result == []
+
+
+class TestCleanArgParsing:
+    @staticmethod
+    def _parse(argv):
+        parser = argparse.ArgumentParser()
+        add_clean_command(parser.add_subparsers(dest="command"), add_common_arguments)
+        return parser.parse_args(["clean", *argv])
+
+    @pytest.mark.parametrize("sub", ["prepare", "build-target", "run"])
+    def test_flags_before_subcommand_are_kept(self, sub):
+        args = self._parse(
+            ["--work-dir", "/wd", "--artifacts", "-y", sub, "--compose-file", "c.yaml"]
+        )
+        assert args.work_dir == Path("/wd")
+        assert args.artifacts is True
+        assert args.yes is True
+        assert args.compose_file == Path("c.yaml")
+
+    def test_compose_file_before_subcommand(self):
+        args = self._parse(["--compose-file", "c.yaml", "run"])
+        assert args.compose_file == Path("c.yaml")
+
+    def test_flags_after_subcommand_still_apply(self):
+        args = self._parse(
+            [
+                "run",
+                "--compose-file",
+                "c.yaml",
+                "--work-dir",
+                "/wd",
+                "--artifacts",
+                "-y",
+            ]
+        )
+        assert args.work_dir == Path("/wd")
+        assert args.artifacts is True
+        assert args.yes is True
+        assert args.offline is False
+
+    def test_defaults_without_flags(self):
+        args = self._parse(["run", "--compose-file", "c.yaml"])
+        assert args.artifacts is False
+        assert args.yes is False
+        assert args.target_proj_path is None
