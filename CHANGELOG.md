@@ -114,6 +114,11 @@ stricter subset of Keep a Changelog).
 - The builder sidecar now records `apply-patch-build` and `apply-patch-test`
   metrics again, so run `meta.json` reports non-zero `patch_builds` and
   `patch_tests` counts.
+- Changing a CRS entry's `source.url` now takes effect on the next run: the
+  existing `crs_src/<crs-name>` checkout has its `origin` re-pointed to the new
+  URL before fetching, instead of silently building the previous repository.
+  With `--offline`, a checkout whose `origin` differs from `source.url` fails
+  with an error naming both URLs.
 
 ### Security
 - CRS entry names are now validated at config load time before being used in
