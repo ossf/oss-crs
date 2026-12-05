@@ -114,6 +114,10 @@ stricter subset of Keep a Changelog).
 - The builder sidecar now records `apply-patch-build` and `apply-patch-test`
   metrics again, so run `meta.json` reports non-zero `patch_builds` and
   `patch_tests` counts.
+- Memory values that resolve to zero bytes (e.g. `memory: "0G"` or
+  `--memory 0G`) are now rejected during validation. Previously they were
+  accepted and Docker Compose treated `mem_limit: "0G"` as no limit, so the
+  container ran without a memory cap.
 
 ### Security
 - CRS entry names are now validated at config load time before being used in
