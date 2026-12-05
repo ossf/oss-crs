@@ -6,6 +6,9 @@ stricter subset of Keep a Changelog).
 
 ## [Unreleased]
 
+### Fixed
+- `additional_env` preflight warnings no longer fire on `${VAR+alt}`/`${VAR:+alt}` placeholders. Docker Compose resolves these to `alt` or an empty string without requiring the host variable, the same as `${VAR-default}`/`${VAR:-default}`, so they were never actually unresolved.
+
 ### Changed
 
 - Auditing CRS type: does not require a target harness and produces bug-candidates
