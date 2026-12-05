@@ -114,6 +114,10 @@ stricter subset of Keep a Changelog).
 - The builder sidecar now records `apply-patch-build` and `apply-patch-test`
   metrics again, so run `meta.json` reports non-zero `patch_builds` and
   `patch_tests` counts.
+- `--target-source-path` no longer crashes with `InvalidGitRepositoryError`
+  (or `ValueError` for a repository with no commits) when the path is not a
+  git checkout. Such sources are now identified by a hash of their contents,
+  with a warning; git repositories keep their existing commit-based image tags.
 
 ### Security
 - CRS entry names are now validated at config load time before being used in
