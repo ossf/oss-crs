@@ -114,6 +114,9 @@ stricter subset of Keep a Changelog).
 - The builder sidecar now records `apply-patch-build` and `apply-patch-test`
   metrics again, so run `meta.json` reports non-zero `patch_builds` and
   `patch_tests` counts.
+- The exchange sidecar now skips dotfiles in CRS submit directories, so the
+  `.<name>.XXXXXX` temp files rsync writes while libCRS is submitting are no
+  longer copied into the exchange directory as partial artifacts.
 
 ### Security
 - CRS entry names are now validated at config load time before being used in
