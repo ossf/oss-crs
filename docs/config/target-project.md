@@ -86,6 +86,15 @@ Instead, during image build:
    `WORKDIR`.
 4. `OSS_CRS_REPO_PATH` points to that effective `WORKDIR` path.
 
+The target image tag is derived from the source path:
+
+- **Git repository with commits**: the HEAD commit hash. If the work tree has
+  uncommitted or untracked changes, a hash of the commit plus those changes.
+- **Not a git repository** (for example an unpacked release tarball), or a git
+  repository with no commits yet: a hash of the directory contents (relative
+  paths, file modes and bytes, skipping `.git`). A warning is printed, and any
+  change to the tree produces a new tag.
+
 ### Source-Only Runs
 
 For source-only runs, `--target-source-path` is directly bind-mounted to
