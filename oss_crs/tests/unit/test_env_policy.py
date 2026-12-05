@@ -31,6 +31,22 @@ def test_additional_env_value_resolution_reports_unset_references() -> None:
     }
 
 
+def test_alt_value_operator_never_counts_as_unresolved() -> None:
+    """${VAR+alt} and ${VAR:+alt} resolve to alt-or-empty with no host var
+
+    required, same as the default (-/:-) operators. docker compose confirms
+    this: `${MISSING+alt}` and `${MISSING:+alt}` both render to "" with
+    MISSING unset, no error. Flagging MISSING as an unresolved reference here
+    is a false positive.
+    """
+    host_envs = {"SET_TOKEN"}
+
+    assert additional_env_value_is_resolved("${MISSING+alt}", host_envs)
+    assert additional_env_value_is_resolved("${MISSING:+alt}", host_envs)
+    assert unresolved_env_references("${MISSING+alt}", host_envs) == set()
+    assert unresolved_env_references("${MISSING:+alt}", host_envs) == set()
+
+
 def test_build_target_env_compose_overrides_build_step_and_system_wins() -> None:
     plan = build_target_builder_env(
         target_env={
