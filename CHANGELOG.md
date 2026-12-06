@@ -114,6 +114,13 @@ stricter subset of Keep a Changelog).
 - The builder sidecar now records `apply-patch-build` and `apply-patch-test`
   metrics again, so run `meta.json` reports non-zero `patch_builds` and
   `patch_tests` counts.
+- `libCRS` `apply-patch-build`, `build-project`, `apply-patch-test` and
+  `run-pov` now keep waiting (up to the existing 120s health timeout) when the
+  builder/runner sidecar's service domain does not resolve yet, e.g. because
+  the sidecar has not started or is restarting. Previously they raised
+  `RuntimeError` on the first lookup without writing `<response_dir>/retcode`;
+  if the sidecar never comes up they now write `retcode` `1` like other
+  sidecar-unavailable failures.
 
 ### Security
 - CRS entry names are now validated at config load time before being used in

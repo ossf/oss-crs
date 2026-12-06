@@ -25,6 +25,15 @@ def _get_build_out_dir() -> Path:
     return Path(get_env("OSS_CRS_BUILD_OUT_DIR"))
 
 
+class ServiceDomainUnresolvedError(RuntimeError):
+    """A CRS service domain (e.g. ``builder-sidecar.<crs>``) does not resolve.
+
+    Subclasses RuntimeError so existing callers keep working; health polling
+    catches it specifically because a sidecar's network alias only exists
+    while its container is running (not yet started, or restarting).
+    """
+
+
 class LocalCRSUtils(CRSUtils):
     def __init__(self):
         super().__init__()
@@ -155,7 +164,9 @@ class LocalCRSUtils(CRSUtils):
         try:
             socket.gethostbyname(ret)
         except socket.gaierror as e:
-            raise RuntimeError(f"Service domain '{ret}' is not accessible: {e}")
+            raise ServiceDomainUnresolvedError(
+                f"Service domain '{ret}' is not accessible: {e}"
+            ) from e
 
         return ret
 
@@ -192,15 +203,20 @@ class LocalCRSUtils(CRSUtils):
 
         Uses exponential backoff (1s, 2s, 4s, ..., capped at 10s).
         Returns True when healthy, False if max_wait exceeded.
+
+        The service domain is resolved on every attempt: CRS modules do not
+        wait for the sidecars to start, and a sidecar's alias disappears
+        while it restarts, so an unresolvable domain means "not ready yet".
         """
         if self._builders_healthy.get(service_name, False):
             return True
 
-        service_url = self._get_service_url(service_name)
         interval = initial_interval
         start = time.monotonic()
+        last_error: "str | None" = None
         while time.monotonic() - start < max_wait:
             try:
+                service_url = self._get_service_url(service_name)
                 resp = http_requests.get(
                     f"{service_url}/health",
                     timeout=5,
@@ -209,8 +225,13 @@ class LocalCRSUtils(CRSUtils):
                     logger.info("Service sidecar '%s' is healthy", service_name)
                     self._builders_healthy[service_name] = True
                     return True
-            except (http_requests.ConnectionError, http_requests.Timeout):
-                pass
+                last_error = f"/health returned HTTP {resp.status_code}"
+            except (
+                ServiceDomainUnresolvedError,
+                http_requests.ConnectionError,
+                http_requests.Timeout,
+            ) as e:
+                last_error = str(e)
             elapsed = time.monotonic() - start
             logger.debug(
                 "Service '%s' not ready (%.0fs elapsed), retrying in %.1fs...",
@@ -222,7 +243,10 @@ class LocalCRSUtils(CRSUtils):
             interval = min(interval * 2, 10.0)
 
         logger.error(
-            "Service sidecar '%s' not healthy after %ds", service_name, max_wait
+            "Service sidecar '%s' not healthy after %ds (last error: %s)",
+            service_name,
+            max_wait,
+            last_error,
         )
         return False
 
