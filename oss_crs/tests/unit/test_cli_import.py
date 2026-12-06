@@ -108,6 +108,48 @@ def test_import_missing_manifest(tmp_path: Path, monkeypatch) -> None:
     assert handle_import(_args(bundle, tmp_path)) is False
 
 
+def test_import_truncated_bundle(tmp_path: Path, capsys) -> None:
+    blob = tmp_path / "blob"
+    blob.write_bytes(b"x" * 300_000)
+    full = tmp_path / "full.tar"
+    with tarfile.open(full, "w") as tar:
+        tar.add(blob, arcname="crs_src/crs-foo/blob")
+    bundle = tmp_path / "truncated.tar"
+    bundle.write_bytes(full.read_bytes()[:200_000])
+
+    assert handle_import(_args(bundle, tmp_path)) is False
+    assert "could not extract bundle" in capsys.readouterr().err
+    assert not list((tmp_path / "work" / "crs_compose").glob(".import-*"))
+
+
+def test_import_not_a_tar_file(tmp_path: Path, capsys) -> None:
+    bundle = tmp_path / "notatar.tar"
+    bundle.write_text("hello\n")
+
+    assert handle_import(_args(bundle, tmp_path)) is False
+    assert "could not extract bundle" in capsys.readouterr().err
+
+
+def test_import_directory_as_bundle(tmp_path: Path, capsys) -> None:
+    bundle = tmp_path / "bundle-dir"
+    bundle.mkdir()
+
+    assert handle_import(_args(bundle, tmp_path)) is False
+    assert "could not extract bundle" in capsys.readouterr().err
+
+
+def test_import_invalid_manifest_json(tmp_path: Path, capsys) -> None:
+    stage = tmp_path / "stage"
+    stage.mkdir()
+    (stage / "export-manifest.json").write_text("{broken")
+    bundle = tmp_path / "badmanifest.tar"
+    with tarfile.open(bundle, "w") as tar:
+        tar.add(stage / "export-manifest.json", arcname="export-manifest.json")
+
+    assert handle_import(_args(bundle, tmp_path)) is False
+    assert "is not valid JSON" in capsys.readouterr().err
+
+
 def test_import_image_platform_mismatch_errors(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr(import_mod.platform, "machine", lambda: "x86_64")
     _capture_load(monkeypatch)

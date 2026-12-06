@@ -100,8 +100,12 @@ def handle_import(args) -> bool:
     staging = Path(tempfile.mkdtemp(dir=staging_parent, prefix=".import-"))
     try:
         print(f"Extracting bundle {bundle}...")
-        with tarfile.open(bundle, "r") as tar:
-            tar.extractall(staging, filter="data")
+        try:
+            with tarfile.open(bundle, "r") as tar:
+                tar.extractall(staging, filter="data")
+        except (tarfile.TarError, OSError) as e:
+            print(f"Error: could not extract bundle {bundle}: {e}", file=sys.stderr)
+            return False
 
         manifest_file = staging / "export-manifest.json"
         if not manifest_file.exists():
@@ -111,7 +115,14 @@ def handle_import(args) -> bool:
                 file=sys.stderr,
             )
             return False
-        manifest = json.loads(manifest_file.read_text())
+        try:
+            manifest = json.loads(manifest_file.read_text())
+        except json.JSONDecodeError as e:
+            print(
+                f"Error: export-manifest.json in {bundle} is not valid JSON: {e}",
+                file=sys.stderr,
+            )
+            return False
 
         images = manifest.get("images") or []
         bundle_platform = manifest.get("platform")

@@ -114,6 +114,9 @@ stricter subset of Keep a Changelog).
 - The builder sidecar now records `apply-patch-build` and `apply-patch-test`
   metrics again, so run `meta.json` reports non-zero `patch_builds` and
   `patch_tests` counts.
+- `oss-crs import` now prints a one-line error and exits 1 when the bundle is
+  truncated, is not a tar file, is a directory, or has an invalid
+  `export-manifest.json`, instead of crashing with a traceback.
 
 ### Security
 - CRS entry names are now validated at config load time before being used in
