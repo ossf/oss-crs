@@ -84,6 +84,12 @@ uv run oss-crs run \
   --compose-file ./example/crs-libfuzzer/compose.yaml \
   --fuzz-proj-path ./oss-fuzz/projects/libxml2 \
   --target-harness xml
+
+# Reproduce a discovered PoV directly from the host
+uv run oss-crs reproduce \
+  --fuzz-proj-path ./oss-fuzz/projects/libxml2 \
+  --target-harness xml \
+  --pov /path/to/pov
 ```
 
 ### 4. Run an LLM-Powered CRS
