@@ -294,3 +294,25 @@ class TestExtraCACerts:
         )
         reparsed = CRSComposeConfig.from_dict(config.to_dict())
         assert reparsed.extra_ca_certs == "/etc/pki/corp-root.pem"
+
+
+class TestCRSComposeConfigNonMappingRoot:
+    """A compose file whose YAML root is not a mapping must fail with a clear error."""
+
+    @pytest.mark.parametrize(
+        "data", [["a", "b"], "x", 42, None], ids=["list", "str", "int", "none"]
+    )
+    def test_from_dict_rejects_non_mapping(self, data):
+        with pytest.raises(ValueError, match="must be a YAML mapping"):
+            CRSComposeConfig.from_dict(data)
+
+    @pytest.mark.parametrize(
+        "content",
+        ["- a\n- b\n", "x\n", "42\n", ""],
+        ids=["list", "str", "int", "empty"],
+    )
+    def test_from_yaml_file_rejects_non_mapping(self, tmp_path, content):
+        compose_file = tmp_path / "compose.yaml"
+        compose_file.write_text(content)
+        with pytest.raises(ValueError, match="must be a YAML mapping"):
+            CRSComposeConfig.from_yaml_file(compose_file)
