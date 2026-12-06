@@ -3,6 +3,7 @@
 
 import argparse
 import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -15,6 +16,7 @@ from oss_crs.src.cli.artifacts import (
 from oss_crs.src.crs_compose import CRSCompose
 from oss_crs.src.cli.crs_compose import add_artifacts_command, add_archive_command
 from oss_crs.src.utils import normalize_run_id
+from oss_crs.src.workdir import WorkDir
 
 
 class _FakeTarget:
@@ -23,6 +25,9 @@ class _FakeTarget:
 
     def get_docker_image_name(self) -> str:
         return "mock-proj:deadbeef"
+
+    def get_workdir_target_key(self) -> str:
+        return self.get_docker_image_name().replace(":", "_")
 
 
 class _FakeWorkDir:
@@ -43,7 +48,7 @@ class _FakeWorkDir:
         if not runs_dir.exists():
             return []
         return [
-            SimpleNamespace(run_id=path.name)
+            SimpleNamespace(run_id=path.name, path=path)
             for path in runs_dir.iterdir()
             if path.is_dir()
         ]
@@ -366,6 +371,96 @@ def test_existing_no_harness_query_rejects_multiple_scopes(tmp_path, capsys) -> 
 
     assert resolve_run_context(_make_args(run_id), compose, target) is None
     assert "multiple harness scopes" in capsys.readouterr().err
+
+
+# ---------------------------------------------------------------------------
+# Run recency: `--latest` and the interactive run list
+# ---------------------------------------------------------------------------
+
+# Start time embedded in generated run ids ("<unix ts><6 chars>").
+GENERATED_TS = 1_700_000_000
+
+
+def _make_workdir_compose(tmp_path):
+    """Compose namespace backed by a real WorkDir laid out as `oss-crs run` does."""
+    return SimpleNamespace(
+        work_dir=WorkDir(tmp_path),
+        crs_list=[SimpleNamespace(name="crs-a")],
+        get_latest_build_id=lambda _target, _sanitizer: None,
+        resolve_effective_sanitizer=lambda _target: "address",
+    )
+
+
+def _make_finished_run(compose, target, run_id: str, mtime: float) -> None:
+    """Leave behind what a finished run writes, with the run dir stamped at mtime."""
+    work_dir = compose.work_dir
+    work_dir.write_build_id_for_run(run_id, "address", "build-1")
+    submit_dir = work_dir.get_submit_dir("crs-a", target, run_id, "address")
+    (submit_dir / "povs").mkdir()
+    run_dir = work_dir.get_run_dir(run_id, "address")
+    for path in (*run_dir.iterdir(), run_dir):
+        os.utime(path, (mtime, mtime))
+
+
+def test_artifacts_latest_selects_custom_run_id_started_after_generated_one(
+    tmp_path, capsys
+) -> None:
+    compose = _make_workdir_compose(tmp_path)
+    target = _FakeTarget("fuzz_target")
+    generated = f"{GENERATED_TS}abcdef"
+    custom = normalize_run_id("experiment-1")
+    _make_finished_run(compose, target, generated, GENERATED_TS)
+    _make_finished_run(compose, target, custom, GENERATED_TS + 3600)
+    args = SimpleNamespace(run_id=None, build_id=None, sanitizer="address", latest=True)
+
+    assert handle_artifacts(args, compose, target) is True
+    assert json.loads(capsys.readouterr().out)["run_id"] == custom
+
+
+def test_run_list_orders_generated_and_custom_run_ids_newest_first(tmp_path) -> None:
+    compose = _make_workdir_compose(tmp_path)
+    target = _FakeTarget("fuzz_target")
+    oldest = f"{GENERATED_TS}aaaaaa"
+    middle = normalize_run_id("experiment-1")
+    newest = f"{GENERATED_TS + 120}bbbbbb"
+    _make_finished_run(compose, target, oldest, GENERATED_TS)
+    _make_finished_run(compose, target, middle, GENERATED_TS + 60)
+    _make_finished_run(compose, target, newest, GENERATED_TS + 120)
+
+    assert collect_run_ids_for_target(compose, target, "fuzz_target", "address") == [
+        newest,
+        middle,
+        oldest,
+    ]
+
+
+def test_run_list_orders_custom_run_ids_by_recency_not_name(tmp_path) -> None:
+    compose = _make_workdir_compose(tmp_path)
+    target = _FakeTarget("fuzz_target")
+    older = normalize_run_id("zz-baseline")
+    newer = normalize_run_id("aa-experiment")
+    _make_finished_run(compose, target, older, GENERATED_TS)
+    _make_finished_run(compose, target, newer, GENERATED_TS + 60)
+
+    assert collect_run_ids_for_target(compose, target, "fuzz_target", "address") == [
+        newer,
+        older,
+    ]
+
+
+def test_latest_counts_rerun_of_custom_run_id_as_newest(tmp_path) -> None:
+    compose = _make_workdir_compose(tmp_path)
+    target = _FakeTarget("fuzz_target")
+    custom = normalize_run_id("experiment-1")
+    generated = f"{GENERATED_TS}abcdef"
+    _make_finished_run(compose, target, custom, GENERATED_TS - 3600)
+    _make_finished_run(compose, target, generated, GENERATED_TS)
+    # A rerun with the same --run-id rewrites the existing BUILD_ID file, which
+    # does not touch the run directory's own mtime.
+    compose.work_dir.write_build_id_for_run(custom, "address", "build-2")
+    args = SimpleNamespace(run_id=None, sanitizer="address", latest=True)
+
+    assert resolve_run_context(args, compose, target) == ("address", custom, True)
 
 
 def test_artifacts_includes_meta_stats_when_meta_json_exists(tmp_path, capsys) -> None:

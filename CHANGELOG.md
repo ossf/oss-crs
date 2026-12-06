@@ -114,6 +114,11 @@ stricter subset of Keep a Changelog).
 - The builder sidecar now records `apply-patch-build` and `apply-patch-test`
   metrics again, so run `meta.json` reports non-zero `patch_builds` and
   `patch_tests` counts.
+- `oss-crs artifacts --latest` and `oss-crs archive --latest` now select the
+  most recent run when runs were started with a custom `--run-id`. Such runs
+  were always ranked oldest (and in arbitrary order among themselves), so
+  `--latest` returned an older generated-id run instead; the interactive run
+  list is ordered the same way.
 
 ### Security
 - CRS entry names are now validated at config load time before being used in

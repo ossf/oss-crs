@@ -123,7 +123,7 @@ oss-crs artifacts \
 ```
 
 **Default behavior:**
-- `--run-id`: Interactive selection if omitted
+- `--run-id`: Interactive selection if omitted; `--latest` selects the most recent run instead (timestamp in ID if present, otherwise the latest mtime of the run directory or its top-level files)
 - `--build-id`: Reads from the run's `BUILD_ID` file, falls back to latest build by sanitizer (timestamp in ID if present, otherwise build directory mtime)
 - `--sanitizer`: If omitted, resolves from compose/project defaults (`SANITIZER` in CRS-entry `additional_env` -> `project.yaml` -> `address`)
 
@@ -133,7 +133,7 @@ oss-crs artifacts \
 
 ### Interactive Run Selection
 
-If `--run-id` is omitted, an interactive prompt lists available runs sorted by timestamp:
+If `--run-id` is omitted, an interactive prompt lists available runs newest first, using the same recency as `--latest`:
 
 ```
 ? Select run-id:
