@@ -255,6 +255,10 @@ class CRSComposeConfig(BaseModel):
     @classmethod
     def from_dict(cls, data: dict) -> "CRSComposeConfig":
         """Parse CRS Compose config from dictionary."""
+        if not isinstance(data, dict):
+            raise ValueError(
+                f"CRS Compose file must be a YAML mapping, got {type(data).__name__}"
+            )
         RUN_ENV = "run_env"
         DOCKER_REGISTRY = "docker_registry"
         OSS_CRS_INFRA = "oss_crs_infra"
