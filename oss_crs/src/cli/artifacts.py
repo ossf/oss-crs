@@ -4,6 +4,7 @@
 import re
 import sys
 import datetime
+from pathlib import Path
 
 from ..config.artifacts import (
     ArtifactsOutput,
@@ -17,6 +18,23 @@ from ..target import Target
 from ..utils import normalize_run_id, select
 
 
+def _run_recency(run_id: str, run_dir: Path) -> float:
+    """Unix time used to order runs newest first.
+
+    Generated run ids embed their start timestamp. Custom ``--run-id`` values
+    do not, so fall back to the newest mtime of the run directory and its
+    top-level entries: rerunning the same id rewrites ``BUILD_ID`` and
+    ``meta.json`` in place, which leaves the directory's own mtime unchanged.
+    """
+    match = re.search(r"\d{10}", run_id)
+    if match:
+        return float(match.group())
+    try:
+        return max(path.stat().st_mtime for path in (run_dir, *run_dir.iterdir()))
+    except OSError:
+        return 0.0
+
+
 def collect_run_ids_for_target(
     crs_compose,
     target: Target,
@@ -25,8 +43,8 @@ def collect_run_ids_for_target(
     *,
     unharnessed: bool = False,
 ) -> list[str]:
-    """Collect all run-ids for a target from SUBMIT_DIR (run artifacts)."""
-    seen = set()
+    """Collect run-ids for a target from SUBMIT_DIR (run artifacts), newest first."""
+    seen: dict[str, float] = {}
 
     # Temporarily set harness for path resolution
     original_harness = target.target_harness
@@ -42,17 +60,13 @@ def collect_run_ids_for_target(
                 # No requested harness: discover runs under any scope.
                 submit_path = submit_path.parent
             if submit_path.exists():
-                seen.add(entry.run_id)
+                seen[entry.run_id] = _run_recency(entry.run_id, entry.path)
                 break
 
     target.target_harness = original_harness
 
-    # Sort by timestamp (extract 10-digit sequences), newest first
-    def extract_ts(run_id: str) -> int:
-        match = re.search(r"\d{10}", run_id)
-        return int(match.group()) if match else 0
-
-    return sorted(seen, key=extract_ts, reverse=True)
+    # Ties are broken by run id so the order never depends on directory order.
+    return sorted(seen, key=lambda run_id: (seen[run_id], run_id), reverse=True)
 
 
 def format_run_id(run_id: str) -> str:
