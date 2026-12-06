@@ -1,18 +1,22 @@
 # SPDX-License-Identifier: MIT
 """Unit tests for importing Docker images and CRS source."""
 
-import json
 import argparse
+import io
+import json
 import shutil
+import subprocess
+import sys
 import tarfile
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 
 from oss_crs.src.cli import import_cmd as import_mod
 from oss_crs.src.cli.crs_compose import DEFAULT_WORK_DIR, add_import_command
-from oss_crs.src.cli.import_cmd import handle_import
+from oss_crs.src.cli.import_cmd import _load_images, handle_import
 
 
 @pytest.fixture(autouse=True)
@@ -169,3 +173,119 @@ def test_import_cli_does_not_require_compose_file() -> None:
     assert args.in_path == "prepared.tar"
     assert args.work_dir == DEFAULT_WORK_DIR
     assert not hasattr(args, "compose_file")
+
+
+def _mock_load_procs(
+    monkeypatch,
+    *,
+    dc_rc: int,
+    dc_stderr: bytes = b"",
+    ld_rc: int = 0,
+    load_stdout: bytes = b"",
+    load_stderr: bytes = b"",
+) -> None:
+    dc_proc = MagicMock()
+    dc_proc.stdout = io.BytesIO(b"tar-stream")
+    dc_proc.stderr = io.BytesIO(dc_stderr)
+    dc_proc.wait.return_value = dc_rc
+
+    ld_proc = MagicMock()
+    ld_proc.returncode = ld_rc
+    ld_proc.communicate.return_value = (load_stdout, load_stderr)
+
+    calls = [dc_proc, ld_proc]
+    monkeypatch.setattr(
+        import_mod.subprocess, "Popen", lambda *args, **kwargs: calls.pop(0)
+    )
+
+
+def test_load_images_fails_on_nonzero_decompress_with_empty_stderr(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    (tmp_path / "images.tar.zst").write_bytes(b"fake")
+    _mock_load_procs(monkeypatch, dc_rc=1, dc_stderr=b"", ld_rc=0)
+
+    assert _load_images(tmp_path) is False
+    err = capsys.readouterr().err
+    assert "zstd -d" in err
+    assert "1" in err
+
+
+def test_load_images_fails_on_nonzero_load_with_empty_stderr(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    (tmp_path / "images.tar.zst").write_bytes(b"fake")
+    _mock_load_procs(monkeypatch, dc_rc=0, ld_rc=1, load_stderr=b"")
+
+    assert _load_images(tmp_path) is False
+    err = capsys.readouterr().err
+    assert "docker load" in err
+    assert "1" in err
+
+
+def test_load_images_reports_load_stderr_when_decompress_also_fails(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    (tmp_path / "images.tar.zst").write_bytes(b"fake")
+    _mock_load_procs(
+        monkeypatch, dc_rc=-13, dc_stderr=b"", ld_rc=1, load_stderr=b"daemon error"
+    )
+
+    assert _load_images(tmp_path) is False
+    err = capsys.readouterr().err
+    assert "daemon error" in err
+
+
+def test_load_images_drains_large_stdout_and_stderr_without_deadlock(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    (tmp_path / "images.tar.zst").write_bytes(b"fake")
+    real_popen = subprocess.Popen
+
+    def fake_popen(cmd, *args, **kwargs):
+        if cmd[0] == "zstd":
+            script = (
+                "import sys; "
+                "sys.stderr.buffer.write(b'D' * 262144); sys.stderr.buffer.flush(); "
+                "sys.stdout.buffer.write(b'tar-bytes' * 1024); sys.stdout.buffer.flush()"
+            )
+            return real_popen([sys.executable, "-c", script], *args, **kwargs)
+        if cmd[0] == "docker":
+            script = (
+                "import sys; "
+                "sys.stdin.buffer.read(); "
+                "sys.stdout.buffer.write(b'Loaded image: test\\n' * 16384); sys.stdout.buffer.flush(); "
+                "sys.stderr.buffer.write(b'L' * 262144); sys.stderr.buffer.flush()"
+            )
+            return real_popen([sys.executable, "-c", script], *args, **kwargs)
+        return real_popen(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(import_mod.subprocess, "Popen", fake_popen)
+
+    assert _load_images(tmp_path) is True
+    assert "Loaded image: test" in capsys.readouterr().out
+
+
+def test_load_images_terminates_decompress_when_load_spawn_fails(
+    tmp_path: Path, monkeypatch
+) -> None:
+    (tmp_path / "images.tar.zst").write_bytes(b"fake")
+    dc_proc = MagicMock()
+    dc_proc.stdout = io.BytesIO(b"")
+    dc_proc.stderr = io.BytesIO(b"")
+    attempt = 0
+
+    def fake_popen(*args, **kwargs):
+        nonlocal attempt
+        attempt += 1
+        if attempt == 1:
+            return dc_proc
+        raise FileNotFoundError("docker not found")
+
+    monkeypatch.setattr(import_mod.subprocess, "Popen", fake_popen)
+
+    with pytest.raises(FileNotFoundError):
+        _load_images(tmp_path)
+
+    dc_proc.terminate.assert_called_once()
+    dc_proc.wait.assert_called_once()

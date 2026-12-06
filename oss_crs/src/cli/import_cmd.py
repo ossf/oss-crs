@@ -8,9 +8,21 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 from pathlib import Path
+from typing import IO
 
 from ..utils import rm_with_docker
+
+
+def _drain_pipe(pipe: IO[bytes] | None, out: list[bytes]) -> None:
+    """Read *pipe* to EOF into *out* and close it."""
+    if pipe is None:
+        return
+    try:
+        out.append(pipe.read())
+    finally:
+        pipe.close()
 
 
 def _load_images(staging: Path) -> bool:
@@ -33,41 +45,67 @@ def _load_images(staging: Path) -> bool:
     )
 
     if decompress.stdout is None:
+        decompress.terminate()
+        decompress.wait()
+        if decompress.stderr is not None:
+            decompress.stderr.close()
         print(
             "Error: 'zstd -d' produced no output pipe.",
             file=sys.stderr,
         )
         return False
 
-    load = subprocess.Popen(
-        ["docker", "load"],
-        stdin=decompress.stdout,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
+    try:
+        load = subprocess.Popen(
+            ["docker", "load"],
+            stdin=decompress.stdout,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+    except BaseException:
+        decompress.stdout.close()
+        if decompress.stderr is not None:
+            decompress.stderr.close()
+        decompress.terminate()
+        decompress.wait()
+        raise
 
     decompress.stdout.close()
+
+    # Drain decompress.stderr concurrently with load.communicate() so neither
+    # child blocks on a full pipe buffer while the other is still running.
+    dc_err_chunks: list[bytes] = []
+    dc_err_thread = threading.Thread(
+        target=_drain_pipe, args=(decompress.stderr, dc_err_chunks), daemon=True
+    )
+    dc_err_thread.start()
+
+    try:
+        load_out_bytes, load_err_bytes = load.communicate()
+    except BaseException:
+        decompress.terminate()
+        raise
+    finally:
+        dc_err_thread.join()
+
     dc_rc = decompress.wait()
-    ld_rc = load.wait()
+    ld_rc = load.returncode
 
-    dc_err = (
-        decompress.stderr.read().decode(errors="replace").strip()
-        if decompress.stderr
-        else ""
-    )
-    load_out = (
-        load.stdout.read().decode(errors="replace").strip() if load.stdout else ""
-    )
-    load_err = (
-        load.stderr.read().decode(errors="replace").strip() if load.stderr else ""
-    )
+    dc_err = b"".join(dc_err_chunks).decode(errors="replace").strip()
+    load_out = (load_out_bytes or b"").decode(errors="replace").strip()
+    load_err = (load_err_bytes or b"").decode(errors="replace").strip()
 
-    if dc_rc != 0 and dc_err:
-        print(dc_err, file=sys.stderr)
-        return False
-
+    errors: list[str] = []
+    if dc_rc != 0:
+        errors.append(dc_err or f"'zstd -d' exited with status {dc_rc}")
     if ld_rc != 0:
-        print(load_err, file=sys.stderr)
+        errors.append(load_err or f"'docker load' exited with status {ld_rc}")
+
+    if errors:
+        print("Error: image import failed.\n", file=sys.stderr)
+        for err in errors:
+            print(err, file=sys.stderr)
+            print(file=sys.stderr)
         return False
 
     if load_out:

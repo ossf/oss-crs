@@ -13,9 +13,21 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 from pathlib import Path
+from typing import IO
 
 from .discovery import discover_prepare_images
+
+
+def _drain_pipe(pipe: IO[bytes] | None, out: list[bytes]) -> None:
+    """Read *pipe* to EOF into *out* and close it."""
+    if pipe is None:
+        return
+    try:
+        out.append(pipe.read())
+    finally:
+        pipe.close()
 
 
 def _stream_images(image_tags: list[str], dest: Path) -> bool:
@@ -32,36 +44,57 @@ def _stream_images(image_tags: list[str], dest: Path) -> bool:
         stderr=subprocess.PIPE,
     )
     if save.stdout is None:
+        save.terminate()
+        save.wait()
+        if save.stderr is not None:
+            save.stderr.close()
         print("Error: 'docker save' produced no output pipe.", file=sys.stderr)
         return False
-    zstd = subprocess.Popen(
-        ["zstd", "-T0", "-10", "-o", str(dest), "-q"],
-        stdin=save.stdout,
-        stderr=subprocess.PIPE,
-    )
+    try:
+        zstd = subprocess.Popen(
+            ["zstd", "-T0", "-10", "-o", str(dest), "-q"],
+            stdin=save.stdout,
+            stderr=subprocess.PIPE,
+        )
+    except BaseException:
+        save.stdout.close()
+        if save.stderr is not None:
+            save.stderr.close()
+        save.terminate()
+        save.wait()
+        raise
     save.stdout.close()
 
-    # Wait for both processes. If one fails the other may receive SIGPIPE
-    # or EOF, so we collect all available error information before deciding
-    # what went wrong.
-    save_rc = save.wait()
-    zstd_rc = zstd.wait()
+    # Drain save.stderr concurrently with zstd.communicate() so neither child
+    # blocks on a full pipe buffer while the other is still running.
+    save_err_chunks: list[bytes] = []
+    save_err_thread = threading.Thread(
+        target=_drain_pipe, args=(save.stderr, save_err_chunks), daemon=True
+    )
+    save_err_thread.start()
 
-    save_error = (
-        save.stderr.read().decode(errors="replace").strip() if save.stderr else ""
-    )
-    zstd_error = (
-        zstd.stderr.read().decode(errors="replace").strip() if zstd.stderr else ""
-    )
+    try:
+        _, zstd_err_bytes = zstd.communicate()
+    except BaseException:
+        save.terminate()
+        raise
+    finally:
+        save_err_thread.join()
+
+    save_rc = save.wait()
+    zstd_rc = zstd.returncode
+
+    save_error = b"".join(save_err_chunks).decode(errors="replace").strip()
+    zstd_error = (zstd_err_bytes or b"").decode(errors="replace").strip()
 
     # Collect all failures — the root cause might be in either process.
     errors: list[str] = []
 
-    if save_rc != 0 and save_error:
-        errors.append(save_error)
+    if save_rc != 0:
+        errors.append(save_error or f"'docker save' exited with status {save_rc}")
 
-    if zstd_rc != 0 and zstd_error:
-        errors.append(zstd_error)
+    if zstd_rc != 0:
+        errors.append(zstd_error or f"'zstd' exited with status {zstd_rc}")
 
     if errors:
         print("Error: image export failed.\n", file=sys.stderr)
