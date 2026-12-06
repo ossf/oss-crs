@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: MIT
+import hashlib
 import os
 import logging
+import stat
 import tarfile
 import tempfile
 import time
@@ -15,6 +17,8 @@ from watchdog.events import FileSystemEventHandler, FileSystemEvent
 from .common import file_hash, is_data_file, rsync_copy
 
 logger = logging.getLogger(__name__)
+
+SETTLE_TIME = 1.0
 
 
 def _unique_tarball_path(reports_dir: Path, base: str) -> Path:
@@ -84,6 +88,11 @@ def submit_report(src: Path, reports_dir: Path) -> Path:
 class SubmitData:
     file_path: Path
     content_hash: str
+    signature: tuple[int, int]
+
+
+def _signature(st: os.stat_result) -> tuple[int, int]:
+    return st.st_mtime_ns, st.st_size
 
 
 class NewFileHandler(FileSystemEventHandler):
@@ -124,7 +133,8 @@ class SubmitHelper:
 
     def __enqueue_file(self, file_path: Path) -> None:
         try:
-            if file_path.stat().st_size == 0:
+            st = file_path.stat()
+            if st.st_size == 0:
                 return
             content_hash = file_hash(file_path)
         except OSError:
@@ -135,8 +145,42 @@ class SubmitHelper:
             return
         with self.queue_lock:
             self.queue.append(
-                SubmitData(file_path=file_path, content_hash=content_hash)
+                SubmitData(
+                    file_path=file_path,
+                    content_hash=content_hash,
+                    signature=_signature(st),
+                )
             )
+
+    def __submit_settled(self, item: SubmitData) -> bool:
+        """Copy a file whose contents have stopped changing into the submit dir.
+
+        The copy is named after the hash of the bytes actually copied. Returns
+        False if the file was modified too recently and should be retried.
+        """
+        st = item.file_path.stat()
+        if _signature(st) != item.signature:
+            return True
+        if 0 <= time.time() - st.st_mtime < SETTLE_TIME:
+            return False
+        with item.file_path.open("rb") as src:
+            fd, tmp_name = tempfile.mkstemp(dir=self.shared_fs_dir, prefix=".")
+            tmp_path = Path(tmp_name)
+            try:
+                digest = hashlib.md5()
+                with os.fdopen(fd, "wb") as out:
+                    os.fchmod(out.fileno(), stat.S_IMODE(st.st_mode))
+                    for chunk in iter(lambda: src.read(1 << 16), b""):
+                        digest.update(chunk)
+                        out.write(chunk)
+                if _signature(os.fstat(src.fileno())) != item.signature:
+                    return True
+                dst = self.__dst_path(digest.hexdigest(), item.file_path.suffix)
+                if dst is not None and not dst.exists():
+                    tmp_path.replace(dst)
+            finally:
+                tmp_path.unlink(missing_ok=True)
+        return True
 
     def __flush(self, batch_time: float, batch_size: int) -> bool:
         cur_queue: list[SubmitData] = []
@@ -149,6 +193,7 @@ class SubmitHelper:
                 return False
             cur_queue, self.queue = self.queue, cur_queue
 
+        pending: list[SubmitData] = []
         with self.flush_lock:
             for item in cur_queue:
                 suffix = item.file_path.suffix or ""
@@ -156,9 +201,15 @@ class SubmitHelper:
                 if dst is None or dst.exists():
                     continue
                 try:
-                    rsync_copy(item.file_path, dst)
+                    if not self.__submit_settled(item):
+                        pending.append(item)
+                except FileNotFoundError:
+                    continue
                 except Exception:
                     logger.exception("flush failed for %s", item.file_path)
+        if pending:
+            with self.queue_lock:
+                self.queue.extend(pending)
         self._last_flush_time = time.time()
         return True
 
