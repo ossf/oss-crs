@@ -8,6 +8,7 @@ import subprocess
 import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 from .ca_certs import resolve_extra_ca_certs, validate_extra_ca_certs
@@ -183,6 +184,44 @@ def _lifecycle_needed(crs_list) -> bool:
         )
         for crs in crs_list
     )
+
+
+@dataclass
+class RunWindow:
+    """Wall-clock bounds of the window in which the CRS containers ran.
+
+    Only the "Run CRSs!" step is timed, so build/setup and teardown don't skew
+    comparisons between CRSs. Both ends stay None when the run fails before
+    the containers start.
+    """
+
+    started_at: Optional[datetime] = None
+    finished_at: Optional[datetime] = None
+
+
+def run_outcome(ret: TaskResult) -> str:
+    """Classify a finished run as success, early_exit, timeout, interrupted or error."""
+    if ret.success:
+        return "early_exit" if ret.interrupt_reason == "early_exit" else "success"
+    if ret.interrupt_reason == "user":
+        return "interrupted"
+    if ret.interrupted:
+        return "timeout"
+    return "error"
+
+
+def _run_info(window: Optional[RunWindow], outcome: Optional[str]) -> dict:
+    started = window.started_at if window else None
+    finished = window.finished_at if window else None
+    duration = None
+    if started is not None and finished is not None:
+        duration = round((finished - started).total_seconds(), 1)
+    return {
+        "started_at": started.isoformat(timespec="seconds") if started else None,
+        "finished_at": finished.isoformat(timespec="seconds") if finished else None,
+        "duration_seconds": duration,
+        "outcome": outcome,
+    }
 
 
 class CRSCompose:
@@ -1922,6 +1961,7 @@ class CRSCompose:
                 artifact_subdirs=self._early_exit_artifact_subdirs(),
             )
 
+        run_window = RunWindow()
         with MultiTaskProgress(
             tasks=[],
             title="CRS Compose Run",
@@ -1982,7 +2022,7 @@ class CRSCompose:
                     (
                         "Run CRSs!",
                         lambda progress: self.__run_local_running_env(
-                            project_name, tmp_docker_compose, progress
+                            project_name, tmp_docker_compose, progress, run_window
                         ),
                     ),
                 ]
@@ -1995,25 +2035,29 @@ class CRSCompose:
                     if not success:
                         log_dim(f"Note: Cgroup cleanup deferred: {msg}")
 
-                self._write_run_meta(target, actual_run_id, sanitizer)
+                outcome = run_outcome(ret)
+                metadata = self._write_run_meta(
+                    target,
+                    actual_run_id,
+                    sanitizer,
+                    run_window=run_window,
+                    outcome=outcome,
+                )
                 if web_ui:
-                    # Map the run result to a dashboard outcome. A user Ctrl-C is
-                    # a graceful stop distinct from both a timeout deadline and a
-                    # task failure; early-exit lands in the success branch.
-                    if ret.success:
-                        outcome = "success"
-                    elif ret.interrupt_reason == "user":
-                        outcome = "interrupted"
-                    elif ret.interrupted:
-                        outcome = "timeout"
-                    else:
-                        outcome = "error"
+                    # The dashboard has no early-exit state; it shows an
+                    # early exit as a success, as it always has.
                     webui.publish_final_snapshot(
-                        self, target, actual_run_id, sanitizer, outcome=outcome
+                        self,
+                        target,
+                        actual_run_id,
+                        sanitizer,
+                        outcome="success" if outcome == "early_exit" else outcome,
                     )
 
                 if ret.success or ret.interrupted:
-                    self.__show_result_local(target, actual_run_id, sanitizer, progress)
+                    self.__show_result_local(
+                        target, actual_run_id, sanitizer, progress, metadata
+                    )
                     if ret.success:
                         return 0
                     return 124  # timed out or early-exited
@@ -2262,8 +2306,46 @@ class CRSCompose:
             return counts
         return counts
 
-    def _collect_run_meta(self, target: Target, run_id: str, sanitizer: str) -> dict:
+    def _first_artifact_seconds(
+        self,
+        crs_name: str,
+        target: Target,
+        run_id: str,
+        sanitizer: str,
+        started_at: Optional[datetime],
+    ) -> dict[str, Optional[float]]:
+        """Seconds from the run start to the first file of each artifact kind.
+
+        Keys match ``get_submit_artifact_counts``. A kind with no files from
+        this run, or a run that never started, reads None.
+        """
+        submit_dir = self.work_dir.get_submit_dir(
+            crs_name, target, run_id, sanitizer, create=False
+        )
+        result: dict[str, Optional[float]] = {}
+        for name in SUBMITTED_ARTIFACT_DIR_NAMES:
+            key = name.replace("-", "_")
+            if started_at is None:
+                result[key] = None
+                continue
+            start = started_at.timestamp()
+            # Allow for filesystem timestamp granularity at the very start.
+            ctime = WorkDir.earliest_data_file_ctime(
+                submit_dir / name, not_before=start - 1.0
+            )
+            result[key] = None if ctime is None else round(max(0.0, ctime - start), 1)
+        return result
+
+    def _collect_run_meta(
+        self,
+        target: Target,
+        run_id: str,
+        sanitizer: str,
+        run_window: Optional[RunWindow] = None,
+        outcome: Optional[str] = None,
+    ) -> dict:
         llm_summary = self._read_litellm_spend_summary(run_id, sanitizer)
+        started_at = run_window.started_at if run_window else None
 
         totals = {
             # Keys match WorkDir.get_submit_artifact_counts().
@@ -2279,6 +2361,9 @@ class CRSCompose:
                 "patch_builds": 0,
                 "patch_tests": 0,
                 "pov_runs": 0,
+            },
+            "first_artifact_seconds": {
+                name.replace("-", "_"): None for name in SUBMITTED_ARTIFACT_DIR_NAMES
             },
         }
         crs_meta: dict[str, dict] = {}
@@ -2297,10 +2382,15 @@ class CRSCompose:
                 "completion_tokens": crs_llm.get("completion_tokens", 0),
             }
 
+            first_seconds = self._first_artifact_seconds(
+                crs.name, target, run_id, sanitizer, started_at
+            )
+
             crs_meta[crs.name] = {
                 "artifacts": artifacts,
                 "llm": llm,
                 "sidecar": sidecar,
+                "first_artifact_seconds": first_seconds,
             }
 
             for key in totals["artifacts"]:
@@ -2309,6 +2399,13 @@ class CRSCompose:
                 totals["sidecar"][key] += sidecar.get(key, 0)
             for key in ("prompt_tokens", "completion_tokens"):
                 totals["llm"][key] += llm.get(key, 0)
+            # The run as a whole found its first artifact when any CRS did.
+            first_totals = totals["first_artifact_seconds"]
+            for key, seconds in first_seconds.items():
+                if seconds is not None and (
+                    first_totals[key] is None or seconds < first_totals[key]
+                ):
+                    first_totals[key] = seconds
 
         llm_total = float(llm_summary.get("totals", {}).get("credits_used", 0.0))
         if llm_total == 0.0:
@@ -2324,33 +2421,57 @@ class CRSCompose:
                 totals["llm"][key] = file_tokens[key]
 
         return {
+            "run": _run_info(run_window, outcome),
             "totals": totals,
             "crs": crs_meta,
         }
 
-    def _write_run_meta(self, target: Target, run_id: str, sanitizer: str) -> None:
+    def _write_run_meta(
+        self,
+        target: Target,
+        run_id: str,
+        sanitizer: str,
+        run_window: Optional[RunWindow] = None,
+        outcome: Optional[str] = None,
+    ) -> Optional[dict]:
+        """Write meta.json and return what was written, or None on failure."""
         try:
-            metadata = self._collect_run_meta(target, run_id, sanitizer)
+            metadata = self._collect_run_meta(
+                target, run_id, sanitizer, run_window=run_window, outcome=outcome
+            )
             self.work_dir.write_run_meta_for_run(run_id, sanitizer, metadata)
+            return metadata
         except Exception as exc:
             log_dim(
                 "Note: Failed to write run metadata "
                 f"for run '{run_id}': {type(exc).__name__}: {exc}"
             )
+            return None
 
     def __show_result_local(
-        self, target: Target, run_id: str, sanitizer: str, progress: MultiTaskProgress
+        self,
+        target: Target,
+        run_id: str,
+        sanitizer: str,
+        progress: MultiTaskProgress,
+        metadata: Optional[dict] = None,
     ) -> None:
+        crs_meta = (metadata or {}).get("crs", {})
         crs_results = [
             {
                 "name": crs.name,
                 "submit_dir": self.work_dir.get_submit_dir(
                     crs.name, target, run_id, sanitizer
                 ),
+                "first_artifact_seconds": crs_meta.get(crs.name, {}).get(
+                    "first_artifact_seconds", {}
+                ),
             }
             for crs in self.crs_list
         ]
-        return progress.show_run_result(crs_results)
+        return progress.show_run_result(
+            crs_results, run_info=(metadata or {}).get("run")
+        )
 
     def __prepare_local_running_env(
         self,
@@ -2564,10 +2685,16 @@ class CRSCompose:
         project_name: str,
         tmp_docker_compose: TmpDockerCompose,
         progress: MultiTaskProgress,
+        run_window: Optional[RunWindow] = None,
     ) -> TaskResult:
         docker_compose_path = tmp_docker_compose.docker_compose
         assert docker_compose_path is not None
-        ret = progress.docker_compose_up(project_name, docker_compose_path)
+        window = run_window if run_window is not None else RunWindow()
+        window.started_at = datetime.now(timezone.utc)
+        try:
+            ret = progress.docker_compose_up(project_name, docker_compose_path)
+        finally:
+            window.finished_at = datetime.now(timezone.utc)
         if ret.success:
             return ret
         ret.error = (ret.error or "") + (

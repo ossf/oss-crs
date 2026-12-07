@@ -803,7 +803,9 @@ class MultiTaskProgress:
     def add_items_to_head(self, items) -> None:
         self._head += items
 
-    def show_run_result(self, crs_results: list[dict]) -> None:
+    def show_run_result(
+        self, crs_results: list[dict], run_info: Optional[dict] = None
+    ) -> None:
         """
         Display a summary of CRS run results.
 
@@ -814,11 +816,24 @@ class MultiTaskProgress:
             crs_results: List of dicts with keys:
                 - name: CRS name
                 - submit_dir: Path to the CRS submit directory
+                - first_artifact_seconds: optional map of artifact kind
+                  (povs, seeds, patches, bug_candidates) to seconds from
+                  the run start to the first one
+            run_info: optional ``run`` block of meta.json; its outcome and
+                duration_seconds are shown when present
         """
         output = Text()
         output.append("\nCRS Run Results\n", style="bold green")
         output.append("─" * 40 + "\n", style="green")
+        if run_info and run_info.get("outcome"):
+            output.append("Outcome: ", style="bold")
+            output.append(str(run_info["outcome"]))
+            duration = run_info.get("duration_seconds")
+            if duration is not None:
+                output.append(f" after {format_duration(duration)}")
+            output.append("\n\n")
         for i, entry in enumerate(crs_results):
+            first = entry.get("first_artifact_seconds") or {}
             submit_dir = entry["submit_dir"]
             pov_dir = submit_dir / "povs"
             seed_dir = submit_dir / "seeds"
@@ -832,19 +847,23 @@ class MultiTaskProgress:
 
             output.append(f"{entry['name']}:\n", style="bold cyan")
             output.append("  Patches: ", style="bold")
-            output.append(f"{patch_count}\n", style="yellow")
+            output.append(f"{patch_count}", style="yellow")
+            output.append(_first_after(first, "patches") + "\n", style="dim")
             if patch_count > 0:
                 output.append(f"    {patch_dir}\n", style="dim")
             output.append("  POVs: ", style="bold")
-            output.append(f"{pov_count}\n", style="red")
+            output.append(f"{pov_count}", style="red")
+            output.append(_first_after(first, "povs") + "\n", style="dim")
             if pov_count > 0:
                 output.append(f"    {pov_dir}\n", style="dim")
             output.append("  Seeds: ", style="bold")
-            output.append(f"{seed_count}\n", style="green")
+            output.append(f"{seed_count}", style="green")
+            output.append(_first_after(first, "seeds") + "\n", style="dim")
             if seed_count > 0:
                 output.append(f"    {seed_dir}\n", style="dim")
             output.append("  Bug Candidates: ", style="bold")
-            output.append(f"{bug_candidate_count}\n", style="magenta")
+            output.append(f"{bug_candidate_count}", style="magenta")
+            output.append(_first_after(first, "bug_candidates") + "\n", style="dim")
             if bug_candidate_count > 0:
                 output.append(f"    {bug_candidate_dir}\n", style="dim")
 
@@ -1378,6 +1397,26 @@ class MultiTaskProgress:
                 self.set_error_info(task_name, down_error)
             return TaskResult(success=False, error=down_error)
         return TaskResult(success=True)
+
+
+def format_duration(seconds: float) -> str:
+    """Format seconds compactly: 3s, 4m12s, 1h00m00s."""
+    total = max(0, int(round(seconds)))
+    hours, rem = divmod(total, 3600)
+    minutes, secs = divmod(rem, 60)
+    if hours:
+        return f"{hours}h{minutes:02d}m{secs:02d}s"
+    if minutes:
+        return f"{minutes}m{secs:02d}s"
+    return f"{secs}s"
+
+
+def _first_after(first_artifact_seconds: dict, key: str) -> str:
+    """Summary suffix like " (first after 4m12s)", or "" when unknown."""
+    seconds = first_artifact_seconds.get(key)
+    if seconds is None:
+        return ""
+    return f" (first after {format_duration(seconds)})"
 
 
 def _count_files(dir_path: Path) -> int:

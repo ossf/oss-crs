@@ -85,22 +85,53 @@ class MetaSidecarStats(BaseModel):
     pov_runs: int = 0
 
 
+class MetaFirstArtifactSeconds(BaseModel):
+    """Seconds from the start of the run window to the first artifact of each
+    kind, or None when none was produced (or the run never started)."""
+
+    povs: Optional[float] = None
+    seeds: Optional[float] = None
+    patches: Optional[float] = None
+    bug_candidates: Optional[float] = None
+    reports: Optional[float] = None
+
+
+class MetaRunInfo(BaseModel):
+    """Timing and outcome of the window in which the CRS containers ran.
+
+    ``outcome`` is one of success, early_exit, timeout, interrupted or error.
+    Times are None when the run failed before the CRS containers started.
+    """
+
+    started_at: Optional[str] = None
+    finished_at: Optional[str] = None
+    duration_seconds: Optional[float] = None
+    outcome: Optional[str] = None
+
+
 class MetaCRSStats(BaseModel):
     artifacts: MetaArtifactCounts = Field(default_factory=MetaArtifactCounts)
     llm: MetaLLMStats = Field(default_factory=MetaLLMStats)
     sidecar: MetaSidecarStats = Field(default_factory=MetaSidecarStats)
+    first_artifact_seconds: MetaFirstArtifactSeconds = Field(
+        default_factory=MetaFirstArtifactSeconds
+    )
 
 
 class MetaTotals(BaseModel):
     artifacts: MetaArtifactCounts = Field(default_factory=MetaArtifactCounts)
     llm: MetaLLMStats = Field(default_factory=MetaLLMStats)
     sidecar: MetaSidecarStats = Field(default_factory=MetaSidecarStats)
+    first_artifact_seconds: MetaFirstArtifactSeconds = Field(
+        default_factory=MetaFirstArtifactSeconds
+    )
 
 
 class RunMeta(BaseModel):
     """Run-level statistics from run metadata."""
 
     path: Optional[str] = None
+    run: Optional[MetaRunInfo] = None
     totals: MetaTotals = Field(default_factory=MetaTotals)
     crs: dict[str, MetaCRSStats] = Field(default_factory=dict)
 
@@ -121,6 +152,10 @@ class RunMeta(BaseModel):
             return out
         if not isinstance(raw, dict):
             return out
+        # meta.json files written before run timing existed have no "run" block.
+        run_raw = raw.get("run")
+        if isinstance(run_raw, dict):
+            out.run = MetaRunInfo.model_validate(run_raw)
         out.totals = MetaTotals.model_validate(raw.get("totals") or {})
         crs_raw = raw.get("crs")
         if isinstance(crs_raw, dict):

@@ -85,6 +85,39 @@ class WorkDir:
         entries = dir_path.rglob("*") if recursive else dir_path.iterdir()
         return sum(1 for f in entries if f.is_file() and not f.name.startswith("."))
 
+    @staticmethod
+    def earliest_data_file_ctime(
+        dir_path: Path, not_before: float | None = None
+    ) -> float | None:
+        """Return the earliest ctime among the files ``count_data_files`` counts.
+
+        ctime, not mtime: rsync carries the CRS-side mtime across, so a seed
+        copied from an existing corpus can carry a timestamp from years ago.
+        The ctime changes when the file lands in this directory, which is
+        the moment the run actually produced it.
+
+        Files with a ctime before ``not_before`` are ignored: SUBMIT_DIR is
+        kept across runs that reuse a run id, so they belong to an earlier
+        run. Returns None when no file qualifies.
+        """
+        if not dir_path.exists() or not dir_path.is_dir():
+            return None
+        earliest: float | None = None
+        for f in dir_path.iterdir():
+            if f.name.startswith("."):
+                continue
+            try:
+                if not f.is_file():
+                    continue
+                ctime = f.stat().st_ctime
+            except OSError:
+                continue  # removed between listing and stat
+            if not_before is not None and ctime < not_before:
+                continue
+            if earliest is None or ctime < earliest:
+                earliest = ctime
+        return earliest
+
     @classmethod
     def _get_harness_scope(cls, target: Target) -> str:
         """Return the run artifact scope for harnessed or source-level runs."""
