@@ -4,6 +4,7 @@
 Tests for:
     _create_incremental_snapshots() - snapshot all builders + project image
     _check_snapshots_exist()        - pre-run validation of snapshot presence
+    run(incremental_build=True)     - auto-build and snapshot check before launch
 
 All Docker SDK calls are mocked — no real Docker daemon required.
 """
@@ -15,6 +16,11 @@ from unittest.mock import MagicMock, patch
 
 import docker
 import docker.errors
+import pytest
+
+from oss_crs.src.crs_compose import CRSCompose
+from oss_crs.src.target import Target
+from oss_crs.src.workdir import WorkDir
 
 
 # ---------------------------------------------------------------------------
@@ -71,8 +77,6 @@ def _make_crs_compose(crs_list):
     lightweight SimpleNamespace so we can test them in isolation without
     constructing the full compose machinery.
     """
-    from oss_crs.src.crs_compose import CRSCompose
-
     obj = SimpleNamespace()
     obj.crs_list = crs_list
 
@@ -341,23 +345,93 @@ class TestCheckSnapshotsExist:
 
         assert result is None
 
-    def test_run_returns_false_when_snapshots_missing(self):
-        """run() with incremental_build=True returns False when snapshots are missing."""
 
-        crs = _make_crs(["builder1"])
-        obj = _make_crs_compose([crs])
+# ===========================================================================
+# run() with --incremental-build
+# ===========================================================================
+
+
+def _make_run_compose(tmp_path: Path, monkeypatch) -> tuple[CRSCompose, Target]:
+    """Return a CRSCompose whose run() skips validation and container launch."""
+    compose = CRSCompose.__new__(CRSCompose)
+    compose.crs_list = [_make_crs(["builder1"])]
+    compose.work_dir = WorkDir(tmp_path / "work")
+    target = Target(tmp_path / "work", tmp_path / "proj", None, "fuzz_target")
+
+    monkeypatch.setattr(
+        compose,
+        "_resolve_target_build_options",
+        lambda target, sanitizer=None: ("address", None, None),
+    )
+    monkeypatch.setattr(
+        f"{_PATCH_PREFIX}.check_cgroup_parent_available", lambda: (False, None)
+    )
+    monkeypatch.setattr(
+        compose, "_CRSCompose__validate_before_run", lambda *args, **kwargs: True
+    )
+    monkeypatch.setattr(target, "init_repo", lambda: True)
+    return compose, target
+
+
+def _unexpected(*args, **kwargs):
+    raise AssertionError("should not be called")
+
+
+class TestRunIncrementalBuild:
+    """Tests for the --incremental-build path of CRSCompose.run()."""
+
+    @pytest.mark.parametrize("incremental_build", [True, False])
+    def test_auto_build_forwards_incremental_build(
+        self, tmp_path, monkeypatch, incremental_build
+    ):
+        """With no existing build, run() builds the target with the same flag."""
+        compose, target = _make_run_compose(tmp_path, monkeypatch)
+        monkeypatch.setattr(compose, "get_latest_build_id", lambda t, s: None)
+        build_kwargs: dict = {}
+
+        def fake_build_target(target, build_id, sanitizer, **kwargs):
+            build_kwargs.update(kwargs)
+            return True
+
+        monkeypatch.setattr(compose, "build_target", fake_build_target)
+        monkeypatch.setattr(compose, "_CRSCompose__run", lambda *args, **kwargs: 0)
+
+        client = MagicMock()
+        client.images.get.return_value = MagicMock()
+        with patch(f"{_PATCH_PREFIX}.docker.from_env", return_value=client):
+            rc = compose.run(
+                target,
+                run_id="run-1",
+                sanitizer="address",
+                incremental_build=incremental_build,
+            )
+
+        assert rc == 0
+        assert build_kwargs["incremental_build"] is incremental_build
+
+    def test_existing_build_without_snapshots_fails_before_launch(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        """An existing build that has no snapshots is reported, not rebuilt or run."""
+        compose, target = _make_run_compose(tmp_path, monkeypatch)
+        monkeypatch.setattr(
+            compose, "_CRSCompose__check_target_built", lambda *args, **kwargs: True
+        )
+        monkeypatch.setattr(compose, "build_target", _unexpected)
+        monkeypatch.setattr(compose, "_CRSCompose__run", _unexpected)
 
         client = MagicMock()
         client.images.get.side_effect = docker.errors.ImageNotFound("missing")
+        with patch(f"{_PATCH_PREFIX}.docker.from_env", return_value=client):
+            rc = compose.run(
+                target,
+                run_id="run-1",
+                build_id="build-1",
+                sanitizer="address",
+                incremental_build=True,
+            )
 
-        # Mock _check_snapshots_exist to return an error (simulates missing snapshot)
-        error_msg = "Snapshot not found for build_id 'x'. Run `oss-crs build-target --incremental-build` first."
-        with patch.object(obj, "_check_snapshots_exist", return_value=error_msg):
-            snapshot_error = obj._check_snapshots_exist("somebuild")
-            if snapshot_error:
-                final_result = False
-            else:
-                final_result = True
-
-        assert final_result is False
-        assert "Snapshot not found" in snapshot_error
+        assert rc == 1
+        out = capsys.readouterr().out
+        assert "Snapshot not found for build_id 'build-1" in out
+        assert "oss-crs build-target --incremental-build" in out

@@ -1268,6 +1268,7 @@ class CRSCompose:
                 bug_candidate=bug_candidate_input.file,
                 bug_candidate_dir=bug_candidate_input.directory,
                 diff=diff,
+                incremental_build=incremental_build,
                 coverage=web_ui,
             ):
                 return 1

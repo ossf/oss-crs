@@ -731,6 +731,8 @@ oss-crs run --incremental-build --compose-file ... --build-id my-build --run-id 
 
 Without `--incremental-build`, ephemeral containers start from the base builder image each time (clean builds). With it, they start from a Docker snapshot of the compiled target, making rebuilds significantly faster.
 
+If there is no build yet, `oss-crs run --incremental-build` builds the target and creates the snapshots itself. A build that already exists without snapshots is not rebuilt; `run` stops and asks for `oss-crs build-target --incremental-build`.
+
 This is an operator concern — CRS developers don't need to do anything special.
 
 ---
