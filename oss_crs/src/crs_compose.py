@@ -219,6 +219,7 @@ class CRSCompose:
         )
         self.llm = LLM(self.config.llm_config, self.extra_ca_certs)
         self.work_dir = WorkDir(work_dir / f"crs_compose/{hash}")
+        self.compose_tmp_dir = work_dir / "tmp"
         self.crs_compose_env = CRSComposeEnv(self.config.run_env)
         self.offline = offline
         self.crs_list = [
@@ -1932,7 +1933,11 @@ class CRSCompose:
             if early_exit_config:
                 progress._start_early_exit_monitor()
             with TmpDockerCompose(
-                progress, "crs_compose", run_id=run_id, auto_cleanup=False
+                progress,
+                "crs_compose",
+                run_id=run_id,
+                auto_cleanup=False,
+                parent_dir=self.compose_tmp_dir,
             ) as tmp_docker_compose:
                 project_name = tmp_docker_compose.project_name
                 actual_run_id = tmp_docker_compose.run_id
