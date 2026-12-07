@@ -23,7 +23,7 @@ RUN /opt/libCRS/install.sh
 | *(no flag)* | CLI + Python library (same as `--all`) |
 | `--all` | CLI + Python library |
 | `--cli` | CLI entry point only (`/usr/local/bin/libCRS`) |
-| `--python` | Importable Python library only (`import libcrs`) |
+| `--python` | Importable Python library only (`import libCRS`) |
 
 Flags can be combined (e.g., `--cli --python` is equivalent to `--all`).
 
@@ -31,7 +31,7 @@ Flags can be combined (e.g., `--cli --python` is equivalent to `--all`).
 # CLI only (e.g. containers that only shell out to libCRS)
 RUN /opt/libCRS/install.sh --cli
 
-# Python library only (e.g. containers that import libcrs)
+# Python library only (e.g. containers that import libCRS)
 RUN /opt/libCRS/install.sh --python
 ```
 
