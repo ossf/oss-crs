@@ -304,3 +304,82 @@ class TestRunPOVDefaultRebuildId:
         call_kwargs = mock_run.call_args[1]
         out_env = call_kwargs["env"]["OUT"]
         assert out_env == "/out/test-crs/42/build"
+
+
+# ===========================================================================
+# TestRunPOVConcurrency
+# ===========================================================================
+
+
+class TestRunPOVConcurrency:
+    """A running POV must not block other /run-pov calls or /health."""
+
+    @staticmethod
+    async def _post_pov(client):
+        return await client.post("/run-pov", **_pov_upload())
+
+    @patch("runner_server.os.path.exists", return_value=True)
+    def test_health_responds_while_pov_is_running(self, mock_exists):
+        import asyncio
+        import threading
+
+        import httpx
+
+        release = threading.Event()
+        started = threading.Event()
+
+        def slow_reproduce(*args, **kwargs):
+            started.set()
+            # Bounded so a regression fails instead of hanging the suite.
+            release.wait(timeout=5)
+            return MagicMock(returncode=0, stdout="", stderr="")
+
+        async def scenario():
+            transport = httpx.ASGITransport(app=runner_server.app)
+            async with httpx.AsyncClient(
+                transport=transport, base_url="http://runner"
+            ) as client:
+                pov_task = asyncio.create_task(self._post_pov(client))
+                while not started.is_set():
+                    await asyncio.sleep(0.01)
+                health = await asyncio.wait_for(client.get("/health"), timeout=2)
+                health_answered_while_running = not pov_task.done()
+                release.set()
+                pov = await pov_task
+                return health, health_answered_while_running, pov
+
+        with patch("runner_server.subprocess.run", side_effect=slow_reproduce):
+            health, answered_while_running, pov = asyncio.run(scenario())
+
+        assert health.status_code == 200
+        assert answered_while_running
+        assert pov.status_code == 200
+
+    @patch("runner_server.os.path.exists", return_value=True)
+    def test_concurrent_povs_run_in_parallel(self, mock_exists):
+        import asyncio
+        import threading
+
+        import httpx
+
+        # Both reproductions must be in flight at once to pass the barrier.
+        barrier = threading.Barrier(2, timeout=5)
+
+        def reproduce(*args, **kwargs):
+            barrier.wait()
+            return MagicMock(returncode=0, stdout="", stderr="")
+
+        async def scenario():
+            transport = httpx.ASGITransport(app=runner_server.app)
+            async with httpx.AsyncClient(
+                transport=transport, base_url="http://runner"
+            ) as client:
+                return await asyncio.gather(
+                    self._post_pov(client), self._post_pov(client)
+                )
+
+        with patch("runner_server.subprocess.run", side_effect=reproduce):
+            responses = asyncio.run(scenario())
+
+        assert [r.status_code for r in responses] == [200, 200]
+        assert [r.json()["exit_code"] for r in responses] == [0, 0]

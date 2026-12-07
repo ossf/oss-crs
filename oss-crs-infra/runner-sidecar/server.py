@@ -10,10 +10,13 @@ Endpoints:
     POST /run-pov  - Execute POV reproduction (API-02, POV-01, POV-02, POV-03)
 
 Environment variables:
-    OUT_DIR     - Path to build artifacts directory inside container (default: "/out")
-    POV_TIMEOUT - Maximum seconds for reproduce script (default: "30")
+    OUT_DIR           - Path to build artifacts directory inside container (default: "/out")
+    POV_TIMEOUT       - Maximum seconds for reproduce script (default: "30")
+    MAX_PARALLEL_JOBS - Maximum POV reproductions run concurrently (default: "4")
 """
 
+import asyncio
+import functools
 import json
 import os
 import re
@@ -21,6 +24,7 @@ import subprocess
 import tempfile
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from fastapi import FastAPI, Form, UploadFile, File, HTTPException
@@ -35,6 +39,13 @@ app = FastAPI(
 )
 
 _SAFE_PATH_COMPONENT_RE = re.compile(r"^[A-Za-z0-9_.-]{1,128}$")
+
+# POV reproduction blocks for up to POV_TIMEOUT seconds in subprocess.run, so it
+# runs on this pool rather than the event loop. Otherwise one slow POV stalls
+# every other CRS's /run-pov call and the /health probe until it finishes.
+_executor = ThreadPoolExecutor(
+    max_workers=int(os.environ.get("MAX_PARALLEL_JOBS", "4"))
+)
 
 
 class POVResult(BaseModel):
@@ -253,7 +264,17 @@ async def run_pov(
         result["rebuild_id"] = rebuild_id
     try:
         result.update(
-            _reproduce_pov(pov_content, harness_name, crs_name, rebuild_id, pov_timeout)
+            await asyncio.get_running_loop().run_in_executor(
+                _executor,
+                functools.partial(
+                    _reproduce_pov,
+                    pov_content,
+                    harness_name,
+                    crs_name,
+                    rebuild_id,
+                    pov_timeout,
+                ),
+            )
         )
     except Exception as e:
         result["error"] = str(e)
