@@ -114,6 +114,12 @@ stricter subset of Keep a Changelog).
 - The builder sidecar now records `apply-patch-build` and `apply-patch-test`
   metrics again, so run `meta.json` reports non-zero `patch_builds` and
   `patch_tests` counts.
+- The runner sidecar now reproduces POVs on a worker pool instead of the
+  server's event loop. Previously each `/run-pov` call (up to `POV_TIMEOUT`,
+  30s by default) blocked the whole sidecar, so concurrent `libCRS run-pov`
+  calls from all CRSs ran one at a time and could hit libCRS's 180s client
+  timeout, and `/health` stalled while a POV ran. Up to `MAX_PARALLEL_JOBS`
+  (default `4`, matching the builder sidecar) POVs now run concurrently.
 
 ### Security
 - CRS entry names are now validated at config load time before being used in
