@@ -257,7 +257,7 @@ $ libCRS register-submit-dir [--log <log_path>] <type> <path>
 2. The daemon uses `watchdog` to monitor the directory for new data files (dotfiles are ignored).
 3. New files are deduplicated by MD5 hash and queued for submission.
 4. Queued files are flushed in batches (every 10 seconds or when 100 files accumulate).
-5. Flushed files are copied to `SUBMIT_DIR/<type_dir>/` (host-visible, per-CRS). The exchange sidecar handles copying to EXCHANGE_DIR.
+5. Flushed files are copied to `SUBMIT_DIR/<type_dir>/` (host-visible, per-CRS), named by the MD5 of the copied bytes. A file modified within the last second, or changed since it was queued, is held back and retried on a later flush, so a file is not picked up while it is still being written. Writing to a temp name and renaming into the directory remains the safest option for writers that pause mid-file. The exchange sidecar handles copying to EXCHANGE_DIR.
 
 **Example:**
 ```bash
