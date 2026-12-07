@@ -3,6 +3,7 @@
 
 import argparse
 import json
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -12,9 +13,10 @@ from oss_crs.src.cli.artifacts import (
     handle_artifacts,
     resolve_run_context,
 )
-from oss_crs.src.crs_compose import CRSCompose
+from oss_crs.src.crs_compose import CRSCompose, RunWindow
 from oss_crs.src.cli.crs_compose import add_artifacts_command, add_archive_command
 from oss_crs.src.utils import normalize_run_id
+from oss_crs.src.workdir import WorkDir
 
 
 class _FakeTarget:
@@ -548,6 +550,9 @@ def _make_meta_compose(tmp_path, run_id: str):
     compose._read_sidecar_counts_for_crs = (
         CRSCompose._read_sidecar_counts_for_crs.__get__(compose)
     )
+    compose._first_artifact_seconds = CRSCompose._first_artifact_seconds.__get__(
+        compose
+    )
     return compose
 
 
@@ -624,3 +629,185 @@ def test_collect_run_meta_sums_tokens_when_totals_missing(tmp_path) -> None:
     meta = CRSCompose._collect_run_meta(compose, target, run_id, sanitizer)
     assert meta["totals"]["llm"]["prompt_tokens"] == 100
     assert meta["totals"]["llm"]["completion_tokens"] == 50
+
+
+# ---------------------------------------------------------------------------
+# Run timing, outcome and time to first artifact in meta.json (issue #600)
+# ---------------------------------------------------------------------------
+
+
+def _write_submit_file(compose, target, run_id, sanitizer, crs, kind, name):
+    submit = compose.work_dir.get_submit_dir(crs, target, run_id, sanitizer)
+    (submit / kind).mkdir(parents=True, exist_ok=True)
+    (submit / kind / name).write_text("x")
+
+
+def test_collect_run_meta_records_run_window_and_outcome(tmp_path) -> None:
+    run_id, sanitizer = "timed-run-id", "address"
+    compose = _make_meta_compose(tmp_path, run_id)
+    target = _FakeTarget("fuzz_target")
+    start = datetime(2026, 12, 7, 6, 10, tzinfo=timezone.utc)
+    window = RunWindow(started_at=start, finished_at=start + timedelta(hours=1))
+
+    meta = CRSCompose._collect_run_meta(
+        compose, target, run_id, sanitizer, run_window=window, outcome="timeout"
+    )
+
+    assert meta["run"] == {
+        "started_at": "2026-12-07T06:10:00+00:00",
+        "finished_at": "2026-12-07T07:10:00+00:00",
+        "duration_seconds": 3600.0,
+        "outcome": "timeout",
+    }
+
+
+def test_collect_run_meta_measures_first_artifact_from_run_start(tmp_path) -> None:
+    run_id, sanitizer = "first-pov-run-id", "address"
+    compose = _make_meta_compose(tmp_path, run_id)
+    target = _FakeTarget("fuzz_target")
+    _write_submit_file(compose, target, run_id, sanitizer, "crs-a", "povs", "pov-1")
+    # Hidden sidecar bookkeeping never counts as an artifact.
+    _write_submit_file(compose, target, run_id, sanitizer, "crs-a", "seeds", ".skip")
+    started = datetime.now(timezone.utc) - timedelta(seconds=100)
+    window = RunWindow(started_at=started, finished_at=datetime.now(timezone.utc))
+
+    meta = CRSCompose._collect_run_meta(
+        compose, target, run_id, sanitizer, run_window=window, outcome="success"
+    )
+
+    first = meta["crs"]["crs-a"]["first_artifact_seconds"]
+    assert 95.0 <= first["povs"] <= 105.0
+    assert first["seeds"] is None
+    assert first["patches"] is None
+    assert meta["totals"]["first_artifact_seconds"]["povs"] == first["povs"]
+
+
+def test_collect_run_meta_ignores_files_from_before_the_run(tmp_path) -> None:
+    """SUBMIT_DIR survives a reused run id; old files are not this run's finds."""
+    run_id, sanitizer = "reused-run-id", "address"
+    compose = _make_meta_compose(tmp_path, run_id)
+    target = _FakeTarget("fuzz_target")
+    _write_submit_file(compose, target, run_id, sanitizer, "crs-a", "povs", "old")
+    started = datetime.now(timezone.utc) + timedelta(seconds=60)
+    window = RunWindow(started_at=started, finished_at=started)
+
+    meta = CRSCompose._collect_run_meta(
+        compose, target, run_id, sanitizer, run_window=window, outcome="success"
+    )
+
+    assert meta["crs"]["crs-a"]["first_artifact_seconds"]["povs"] is None
+
+
+def test_collect_run_meta_totals_take_earliest_crs(tmp_path, monkeypatch) -> None:
+    run_id, sanitizer = "ensemble-run-id", "address"
+    compose = _make_meta_compose(tmp_path, run_id)
+    compose.crs_list = [SimpleNamespace(name="crs-a"), SimpleNamespace(name="crs-b")]
+    target = _FakeTarget("fuzz_target")
+    start = datetime(2026, 12, 7, 6, 10, tzinfo=timezone.utc)
+    landed = {
+        ("crs-a", "povs"): 252.4,
+        ("crs-b", "povs"): 30.0,
+        ("crs-a", "seeds"): 3.1,
+    }
+
+    def fake_ctime(dir_path, not_before=None):
+        crs = dir_path.parts[dir_path.parts.index("crs") + 1]
+        offset = landed.get((crs, dir_path.name))
+        return None if offset is None else start.timestamp() + offset
+
+    monkeypatch.setattr(WorkDir, "earliest_data_file_ctime", staticmethod(fake_ctime))
+    window = RunWindow(started_at=start, finished_at=start + timedelta(hours=1))
+
+    meta = CRSCompose._collect_run_meta(
+        compose, target, run_id, sanitizer, run_window=window, outcome="timeout"
+    )
+
+    assert meta["crs"]["crs-a"]["first_artifact_seconds"]["povs"] == 252.4
+    assert meta["crs"]["crs-b"]["first_artifact_seconds"]["povs"] == 30.0
+    assert meta["crs"]["crs-b"]["first_artifact_seconds"]["seeds"] is None
+    totals = meta["totals"]["first_artifact_seconds"]
+    assert totals["povs"] == 30.0
+    assert totals["seeds"] == 3.1
+    assert totals["patches"] is None
+
+
+def test_collect_run_meta_when_containers_never_started(tmp_path) -> None:
+    run_id, sanitizer = "failed-setup-run-id", "address"
+    compose = _make_meta_compose(tmp_path, run_id)
+    target = _FakeTarget("fuzz_target")
+    _write_submit_file(compose, target, run_id, sanitizer, "crs-a", "povs", "pov")
+
+    meta = CRSCompose._collect_run_meta(
+        compose, target, run_id, sanitizer, run_window=RunWindow(), outcome="error"
+    )
+
+    assert meta["run"] == {
+        "started_at": None,
+        "finished_at": None,
+        "duration_seconds": None,
+        "outcome": "error",
+    }
+    assert set(meta["crs"]["crs-a"]["first_artifact_seconds"].values()) == {None}
+
+
+def test_artifacts_reports_run_timing_from_meta_json(tmp_path, capsys) -> None:
+    run_id, sanitizer = "timed-artifacts-run-id", "address"
+    meta_path = tmp_path / sanitizer / "runs" / run_id / "meta.json"
+    meta_path.parent.mkdir(parents=True, exist_ok=True)
+    meta_path.write_text(
+        json.dumps(
+            {
+                "run": {
+                    "started_at": "2026-12-07T06:10:00+00:00",
+                    "finished_at": "2026-12-07T07:10:00+00:00",
+                    "duration_seconds": 3600.0,
+                    "outcome": "timeout",
+                },
+                "totals": {"first_artifact_seconds": {"povs": 252.4}},
+                "crs": {
+                    "crs-a": {"first_artifact_seconds": {"povs": 252.4, "seeds": 3.1}}
+                },
+            }
+        )
+    )
+    compose = _make_compose(tmp_path, resolved_run_id=run_id)
+
+    ok = handle_artifacts(
+        _make_args(run_id, sanitizer=sanitizer), compose, _FakeTarget("fuzz_target")
+    )
+    assert ok is True
+
+    meta = json.loads(capsys.readouterr().out)["meta"]
+    assert meta["run"]["outcome"] == "timeout"
+    assert meta["run"]["duration_seconds"] == 3600.0
+    assert meta["totals"]["first_artifact_seconds"] == {"povs": 252.4}
+    assert meta["crs"]["crs-a"]["first_artifact_seconds"] == {
+        "povs": 252.4,
+        "seeds": 3.1,
+    }
+
+
+def test_artifacts_loads_meta_json_without_run_block(tmp_path, capsys) -> None:
+    """meta.json files written before run timing existed keep loading."""
+    run_id, sanitizer = "old-meta-run-id", "address"
+    meta_path = tmp_path / sanitizer / "runs" / run_id / "meta.json"
+    meta_path.parent.mkdir(parents=True, exist_ok=True)
+    meta_path.write_text(
+        json.dumps(
+            {
+                "totals": {"artifacts": {"povs": 1}},
+                "crs": {"crs-a": {"artifacts": {"povs": 1}}},
+            }
+        )
+    )
+    compose = _make_compose(tmp_path, resolved_run_id=run_id)
+
+    ok = handle_artifacts(
+        _make_args(run_id, sanitizer=sanitizer), compose, _FakeTarget("fuzz_target")
+    )
+    assert ok is True
+
+    meta = json.loads(capsys.readouterr().out)["meta"]
+    assert "run" not in meta
+    assert meta["totals"]["artifacts"]["povs"] == 1
+    assert meta["crs"]["crs-a"]["first_artifact_seconds"] == {}
