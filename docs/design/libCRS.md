@@ -553,7 +553,7 @@ $ libCRS apply-patch-test /tmp/fix.diff /tmp/test-result
 
 `apply-patch-test` contract notes:
 - `test.sh` is resolved by the builder sidecar (checked at `/src/run_tests.sh`, `/src/test.sh`, `$OSS_CRS_PROJ_PATH/test.sh`).
-- If no test script is found, the sidecar returns a skipped-success result (`retcode=0`) by contract.
+- If no test script is found, the sidecar returns a skipped-success result (`retcode=0`) and records `skipped: true` in the `apply-patch-test` metrics event.
 
 ### MCP Commands
 
