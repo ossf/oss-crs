@@ -1041,7 +1041,7 @@ def cli() -> bool | int:
             crs_compose,
             target,
             source_only=source_only,
-            unharnessed=args.target_harness is None,
+            unharnessed=source_only,
         )
     elif args.command == "archive":
         source_only = _resolve_source_only(args, crs_compose)
@@ -1050,9 +1050,7 @@ def cli() -> bool | int:
         except ValueError as exc:
             print(f"Error: {exc}", file=sys.stderr)
             return False
-        return handle_archive(
-            args, crs_compose, target, unharnessed=args.target_harness is None
-        )
+        return handle_archive(args, crs_compose, target, unharnessed=source_only)
     elif args.command == "export":
         return handle_export(args, crs_compose)
     elif args.command == "check":
