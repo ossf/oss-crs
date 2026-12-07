@@ -114,6 +114,9 @@ stricter subset of Keep a Changelog).
 - The builder sidecar now records `apply-patch-build` and `apply-patch-test`
   metrics again, so run `meta.json` reports non-zero `patch_builds` and
   `patch_tests` counts.
+- `oss-crs run` now writes its generated compose directory, including LLM
+  secret files, under `<work-dir>/tmp` instead of `/tmp`, so runs with
+  `llm_config` work on Docker daemons that do not share `/tmp` (Colima, Lima).
 
 ### Security
 - CRS entry names are now validated at config load time before being used in

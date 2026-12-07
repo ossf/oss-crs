@@ -135,11 +135,13 @@ class TmpDockerCompose:
         project_name_prefix: str = "proj",
         run_id: str | None = None,
         auto_cleanup: bool = True,
+        parent_dir: Optional[Path] = None,
     ):
         self.progress = progress
         self._project_name_prefix = project_name_prefix
         self._requested_run_id = run_id
         self._auto_cleanup = auto_cleanup
+        self._parent_dir = parent_dir
         self.dir: Optional[Path] = None
         self.docker_compose: Optional[Path] = None
         self.project_name: Optional[str] = None
@@ -154,7 +156,10 @@ class TmpDockerCompose:
             else generate_random_name(10)
         )
         tmp_name = generate_random_name(10)
-        self.dir = Path(f"/tmp/{tmp_name}")
+        # Files here are bind-mounted as compose secrets, so the Docker daemon
+        # must see this path; /tmp is not shared by default on Colima/Lima.
+        parent = self._parent_dir.resolve() if self._parent_dir else Path("/tmp")
+        self.dir = parent / tmp_name
         self.dir.mkdir(parents=True, exist_ok=True)
         self.docker_compose = self.dir / "docker-compose.yaml"
         self.project_name = f"{self._project_name_prefix}_{run_id}"

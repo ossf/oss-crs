@@ -264,3 +264,32 @@ class TestGenerateRunId:
         # event; the old 2-character suffix repeated within 50 draws ~60% of
         # the time, so this fails loudly on a regression.
         assert len(ids) == 50
+
+
+class TestTmpDockerCompose:
+    def test_parent_dir_holds_compose_dir_until_exit(self, tmp_path: Path) -> None:
+        with utils.TmpDockerCompose(
+            None, run_id="r1", auto_cleanup=False, parent_dir=tmp_path / "tmp"
+        ) as compose:
+            assert compose.dir is not None and compose.docker_compose is not None
+            assert compose.dir.parent == tmp_path / "tmp"
+            assert compose.docker_compose.is_file()
+            created = compose.dir
+
+        assert not created.exists()
+
+    def test_relative_parent_dir_is_made_absolute(
+        self, tmp_path: Path, monkeypatch
+    ) -> None:
+        monkeypatch.chdir(tmp_path)
+
+        with utils.TmpDockerCompose(
+            None, auto_cleanup=False, parent_dir=Path("work/tmp")
+        ) as compose:
+            assert compose.dir is not None
+            assert compose.dir.parent == tmp_path.resolve() / "work" / "tmp"
+
+    def test_default_parent_is_tmp(self) -> None:
+        with utils.TmpDockerCompose(None, auto_cleanup=False) as compose:
+            assert compose.dir is not None
+            assert compose.dir.parent == Path("/tmp")
