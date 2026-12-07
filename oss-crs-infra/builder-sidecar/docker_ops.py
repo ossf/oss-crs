@@ -14,6 +14,7 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 
 import docker
@@ -493,19 +494,28 @@ def run_ephemeral_test(
         image = get_test_image(client, base_image)
 
     run_tests_path = os.environ.get("RUN_TESTS_SCRIPT_PATH", "/run_tests.sh")
-
-    return _run_ephemeral(
-        base_image=image,
-        rebuild_id=rebuild_id,
-        crs_name=crs_name,
-        patch_bytes=patch_bytes,
-        rebuild_out_dir=rebuild_out_dir,
-        build_cmd="bash /usr/local/bin/run_tests.sh",
-        log_prefix=f"test:{rebuild_id}",
-        extra_volumes={
-            run_tests_path: {"bind": "/usr/local/bin/run_tests.sh", "mode": "ro"}
-        },
-        timeout=timeout,
-        cpuset=cpuset,
-        mem_limit=mem_limit,
-    )
+    output_dir = rebuild_output_dir(rebuild_out_dir, crs_name, rebuild_id)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    # Rebuild IDs can be reused. Give this invocation its own marker on the
+    # existing output mount, writable even if the project image runs as another UID.
+    with tempfile.NamedTemporaryFile(dir=output_dir, prefix=".test-skipped-") as marker:
+        marker_path = Path(marker.name)
+        marker_path.chmod(0o622)
+        result = _run_ephemeral(
+            base_image=image,
+            rebuild_id=rebuild_id,
+            crs_name=crs_name,
+            patch_bytes=patch_bytes,
+            rebuild_out_dir=rebuild_out_dir,
+            build_cmd=f"bash /usr/local/bin/run_tests.sh /OSS_CRS_BUILD_OUT_DIR/{marker_path.name}",
+            log_prefix=f"test:{rebuild_id}",
+            extra_volumes={
+                run_tests_path: {"bind": "/usr/local/bin/run_tests.sh", "mode": "ro"}
+            },
+            timeout=timeout,
+            cpuset=cpuset,
+            mem_limit=mem_limit,
+        )
+        if marker.read(1) == b"1":
+            result["test_skipped"] = True
+        return result

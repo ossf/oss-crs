@@ -453,7 +453,9 @@ def _run_job(action: str, job_id: str, **kwargs):
                 "error": f"Unknown action: {action}",
             }
             return
-        job_results[job_id] = {"id": job_id, "status": "done", "result": result}
+        # test_skipped is for the metrics event; keep the job response schema.
+        public_result = {k: v for k, v in result.items() if k != "test_skipped"}
+        job_results[job_id] = {"id": job_id, "status": "done", "result": public_result}
     except Exception as e:
         result = {"error": str(e)}
         job_results[job_id] = {

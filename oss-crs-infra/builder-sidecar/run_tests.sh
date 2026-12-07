@@ -15,5 +15,9 @@ elif [ -n "${OSS_CRS_PROJ_PATH:-}" ] && [ -f "$OSS_CRS_PROJ_PATH/test.sh" ]; the
     exec bash /src/test.sh
 else
     echo "No test script found (checked /src/run_tests.sh, /src/test.sh, \$OSS_CRS_PROJ_PATH/test.sh)"
+    # The sidecar passes a per-invocation marker; snapshot builds omit it.
+    if [ -n "${1:-}" ]; then
+        printf '1' > "$1"
+    fi
     exit 0
 fi
