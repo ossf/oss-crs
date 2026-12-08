@@ -6,6 +6,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -23,6 +24,7 @@ from .llm import LLM
 from .crs import CRS
 from .config.crs import CRSType
 from .ui import MultiTaskProgress, TaskResult, EarlyExitConfig
+from .trials import show_trials_summary, summarize_trials, trial_outcome
 from .target import Target, file_lock
 from .templates import renderer
 from .utils import (
@@ -32,6 +34,7 @@ from .utils import (
     build_snapshot_tag,
     preserved_builder_image_name,
     rm_with_docker,
+    log_info,
     log_success,
     log_warning,
     log_dim,
@@ -233,6 +236,7 @@ class CRSCompose:
             for name, crs_cfg in self.config.crs_entries.items()
         ]
         self.deadline: Optional[float] = None
+        self._last_run_result: Optional[TaskResult] = None
 
     def _validate_source_only_run(self) -> TaskResult:
         non_auditing = [crs.name for crs in self.crs_list if not crs.config.is_auditing]
@@ -1309,6 +1313,85 @@ class CRSCompose:
         )
         return result
 
+    def run_trials(
+        self,
+        target: Target,
+        trials: int,
+        run_id: str | None = None,
+        build_id: str | None = None,
+        sanitizer: str | None = None,
+        timeout: int | None = None,
+        **run_kwargs,
+    ) -> int:
+        """Run the same campaign ``trials`` times and summarize the spread.
+
+        Each trial gets its own run id (``<run-id>-t<N>``) and, when given, its
+        own ``timeout``. The build from the first trial is reused by the rest.
+        A Ctrl-C stops the remaining trials; the summary still covers the
+        trials that ran.
+        """
+        resolved_options = self._resolve_target_build_options(
+            target, sanitizer=sanitizer
+        )
+        if resolved_options is None:
+            return 1
+        sanitizer = resolved_options[0]
+
+        base_id = run_id or generate_run_id()
+        group_id = normalize_run_id(base_id)
+        records: list[dict] = []
+        exit_code = 0
+
+        for index in range(1, trials + 1):
+            trial_run_id = normalize_run_id(f"{base_id}-t{index}")
+            log_info(f"Trial {index}/{trials} (run id: {trial_run_id})")
+            if timeout is not None:
+                self.set_deadline(time.monotonic() + timeout)
+            self._last_run_result = None
+            interrupted = False
+            try:
+                code = self.run(
+                    target,
+                    run_id=trial_run_id,
+                    build_id=build_id,
+                    sanitizer=sanitizer,
+                    **run_kwargs,
+                )
+            except KeyboardInterrupt:
+                if not records:
+                    raise
+                code, interrupted = 124, True
+            result = self._last_run_result
+            if result is None and not interrupted and not records:
+                return code
+            metadata = None
+            if interrupted:
+                outcome = "interrupted"
+            elif result is None:
+                outcome = "error"
+            else:
+                outcome = trial_outcome(result)
+                metadata = self._read_json_file(
+                    self.work_dir.get_run_meta_file(trial_run_id, sanitizer)
+                )
+            records.append(
+                {"run_id": trial_run_id, "outcome": outcome, "meta": metadata or None}
+            )
+            if code == 1 or (code == 124 and exit_code == 0):
+                exit_code = code
+            build_id = build_id or self.work_dir.read_build_id_for_run(
+                trial_run_id, sanitizer
+            )
+            if outcome == "interrupted":
+                break
+
+        summary = summarize_trials(group_id, trials, records)
+        summary_file = self.work_dir.get_trials_file(group_id, sanitizer)
+        summary_file.parent.mkdir(parents=True, exist_ok=True)
+        summary_file.write_text(json.dumps(summary, indent=2, sort_keys=True) + "\n")
+        show_trials_summary(summary, summary_file)
+        return exit_code
+
     def _validate_required_inputs(
         self,
         *,
@@ -1988,6 +2071,7 @@ class CRSCompose:
                 ]
                 progress.add_tasks(tasks)
                 ret = progress.run_added_tasks()
+                self._last_run_result = ret
 
                 # Cleanup cgroups after run
                 if worker_cgroup_path is not None:

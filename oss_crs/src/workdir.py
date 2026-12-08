@@ -110,6 +110,14 @@ class WorkDir:
         """Get directory for a specific run."""
         return self.get_runs_dir(sanitizer) / run_id
 
+    def get_trials_dir(self, sanitizer: str) -> Path:
+        """Get the directory holding summaries of repeated-trial runs."""
+        return self.path / sanitizer / "trials"
+
+    def get_trials_file(self, group_id: str, sanitizer: str) -> Path:
+        """Get the summary file for one group of trials."""
+        return self.get_trials_dir(sanitizer) / group_id / "trials.json"
+
     # -------------------------------------------------------------------------
     # Enumeration helpers
     # -------------------------------------------------------------------------
@@ -177,6 +185,16 @@ class WorkDir:
                         )
                     )
         return entries
+
+    def iter_trial_groups(self, sanitizer: str | None = None) -> list[Path]:
+        """List trial summary directories, optionally filtered by sanitizer."""
+        sanitizers = [sanitizer] if sanitizer else self.iter_sanitizers()
+        groups: list[Path] = []
+        for san in sanitizers:
+            trials_dir = self.get_trials_dir(san)
+            if trials_dir.is_dir():
+                groups.extend(d for d in trials_dir.iterdir() if d.is_dir())
+        return groups
 
     # -------------------------------------------------------------------------
     # ID resolution helpers

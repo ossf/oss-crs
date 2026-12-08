@@ -202,7 +202,7 @@ def discover_run_images(crs_compose) -> list[str]:
 
 
 def discover_artifact_dirs(work_dir, phase: str) -> list[Path]:
-    """Find builds/ and/or runs/ directories under each sanitizer dir.
+    """Find build, run and trial summary directories under each sanitizer dir.
 
     Args:
         work_dir: A WorkDir instance.
@@ -213,4 +213,5 @@ def discover_artifact_dirs(work_dir, phase: str) -> list[Path]:
         dirs.extend(b.path for b in work_dir.iter_builds())
     if phase in ("run", "all"):
         dirs.extend(r.path for r in work_dir.iter_runs())
+        dirs.extend(work_dir.iter_trial_groups())
     return dirs
