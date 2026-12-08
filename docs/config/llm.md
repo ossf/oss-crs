@@ -9,7 +9,7 @@ For complete documentation, refer to:
 - [LiteLLM Proxy Configuration](https://docs.litellm.ai/docs/proxy/configs)
 - [LiteLLM Supported Providers](https://docs.litellm.ai/docs/providers)
 
-> **Note:** Use `os.environ/VAR_NAME` format to reference environment variables (e.g., `os.environ/OPENAI_API_KEY`). OSS-CRS extracts these references and validates that the environment variables are set at runtime. You can satisfy them either by exporting variables in your shell or by putting them in a `.env` file in the directory where you run `oss-crs`; the CLI calls `load_dotenv()` automatically on startup.
+> **Note:** Use `os.environ/VAR_NAME` format to reference environment variables (e.g., `os.environ/OPENAI_API_KEY`). OSS-CRS extracts these references from anywhere in the config (including `router_settings`, `general_settings` and nested params such as `extra_headers`) and validates that the environment variables are set at runtime. You can satisfy them either by exporting variables in your shell or by putting them in a `.env` file in the directory where you run `oss-crs`; the CLI calls `load_dotenv()` automatically on startup. The exceptions are `LITELLM_MASTER_KEY` and `DATABASE_URL`, which OSS-CRS sets inside the LiteLLM container itself, so they are never read from your environment.
 
 ---
 

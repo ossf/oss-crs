@@ -8,6 +8,7 @@ import urllib.error
 import urllib.request
 
 import pytest
+import yaml
 
 from oss_crs.src.config.crs_compose import LLMConfig
 from oss_crs.src.llm import (
@@ -146,6 +147,103 @@ def test_external_mode_can_skip_model_check(monkeypatch):
     result = llm.validate_required_llms(crs_list)
 
     assert result.success is True
+
+
+# =============================================================================
+# Internal mode: env vars referenced by the LiteLLM config
+# =============================================================================
+
+
+def _internal_llm(tmp_path, config: dict) -> LLM:
+    config_path = tmp_path / "litellm-config.yaml"
+    config_path.write_text(yaml.safe_dump(config))
+    return LLM(
+        LLMConfig(
+            litellm={"mode": "internal", "internal": {"config_path": str(config_path)}}
+        )
+    )
+
+
+def test_internal_extract_envs_finds_refs_outside_litellm_params(tmp_path):
+    llm = _internal_llm(
+        tmp_path,
+        {
+            "model_list": [
+                {
+                    "model_name": "gpt-4o",
+                    "litellm_params": {
+                        "model": "openai/gpt-4o",
+                        "api_key": "os.environ/OPENAI_API_KEY",
+                        "extra_headers": {"X-Org": "os.environ/OPENAI_ORG"},
+                    },
+                }
+            ],
+            "router_settings": {"redis_password": "os.environ/REDIS_PASSWORD"},
+            "litellm_settings": {
+                "cache_params": {"type": "redis", "host": "os.environ/REDIS_HOST"},
+                "callbacks": ["langfuse"],
+            },
+            "guardrails": [
+                {
+                    "guardrail_name": "aporia-pre-guard",
+                    "litellm_params": {
+                        "guardrail": "aporia",
+                        "api_key": "os.environ/APORIA_API_KEY",
+                    },
+                }
+            ],
+        },
+    )
+
+    assert llm.extract_envs() == [
+        "APORIA_API_KEY",
+        "OPENAI_API_KEY",
+        "OPENAI_ORG",
+        "REDIS_HOST",
+        "REDIS_PASSWORD",
+    ]
+
+
+def test_internal_extract_envs_skips_envs_set_inside_the_container(tmp_path):
+    llm = _internal_llm(
+        tmp_path,
+        {
+            "model_list": [
+                {
+                    "model_name": "gpt-4o",
+                    "litellm_params": {"api_key": "os.environ/OPENAI_API_KEY"},
+                }
+            ],
+            "general_settings": {
+                "master_key": "os.environ/LITELLM_MASTER_KEY",
+                "database_url": "os.environ/DATABASE_URL",
+            },
+        },
+    )
+
+    assert llm.extract_envs() == ["OPENAI_API_KEY"]
+
+
+def test_internal_mode_reports_missing_env_outside_model_list(tmp_path, monkeypatch):
+    llm = _internal_llm(
+        tmp_path,
+        {
+            "model_list": [
+                {
+                    "model_name": "gpt-4o",
+                    "litellm_params": {"api_key": "os.environ/OPENAI_API_KEY"},
+                }
+            ],
+            "router_settings": {"redis_password": "os.environ/REDIS_PASSWORD"},
+        },
+    )
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    monkeypatch.delenv("REDIS_PASSWORD", raising=False)
+
+    result = llm.validate_required_envs()
+
+    assert result.success is False
+    assert "REDIS_PASSWORD" in (result.error or "")
 
 
 # =============================================================================
