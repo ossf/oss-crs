@@ -512,6 +512,35 @@ uv run oss-crs run \
   --forward-artifacts 1700000002ab3kq9,previous-run-name
 ```
 
+### Running Repeated Trials
+
+One run of an LLM- or fuzzer-driven CRS is a single sample, so it can't tell
+you whether a change made the CRS better or just luckier. `--trials` runs the
+same campaign several times and summarizes the spread:
+
+```bash
+uv run oss-crs run --compose-file compose.yaml \
+  --fuzz-proj-path ~/oss-fuzz/projects/libxml2 --target-harness xml \
+  --timeout 3600 --trials 10 --run-id baseline
+```
+
+- Each trial is a normal run with its own run id (`baseline-t1` ...
+  `baseline-t10`), its own `meta.json` and its own `--timeout`. Use
+  `oss-crs artifacts --run-id baseline-t3` to look at a single trial.
+- The target is built once by the first trial and reused by the rest.
+- Ctrl-C stops the remaining trials. The summary still covers the trials
+  that ran.
+- `--forward-artifacts` needs explicit run ids when combined with `--trials`.
+
+The summary is printed at the end and saved as `trials.json` under
+`<sanitizer>/trials/` in the compose work directory; the run prints the full
+path. For every CRS and artifact type it gives the number of trials that found
+at least one artifact (`found_in`), the min/median/max count and the LLM
+spend. When a trial's `meta.json` records `first_artifact_seconds`, the
+summary also gives the min/median/max time to the first artifact; that median
+only counts trials that found something, so read it together with `found_in`.
+`oss-crs clean run --artifacts` removes trial summaries along with the runs.
+
 ### Debugging Tips
 
 - **Check container logs:** `docker compose logs <service_name>`

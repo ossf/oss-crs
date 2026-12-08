@@ -284,6 +284,16 @@ def add_run_command(subparsers):
         ),
     )
     run.add_argument(
+        "--trials",
+        type=_positive_int,
+        default=1,
+        help=(
+            "Run the campaign this many times, each with its own run id "
+            "(<run-id>-t<N>) and timeout, then summarize the spread of results "
+            "across trials."
+        ),
+    )
+    run.add_argument(
         "--early-exit",
         action="store_true",
         default=False,
@@ -307,6 +317,13 @@ def add_run_command(subparsers):
             f"(served on port {WEBUI_DEFAULT_PORT})."
         ),
     )
+
+
+def _positive_int(value: str) -> int:
+    number = int(value)
+    if number < 1:
+        raise argparse.ArgumentTypeError("must be at least 1")
+    return number
 
 
 def add_artifacts_command(subparsers):
@@ -987,7 +1004,7 @@ def cli() -> bool | int:
         if source_only and args.web_ui:
             print("Error: --web-ui requires --target-harness", file=sys.stderr)
             return False
-        if args.timeout is not None:
+        if args.timeout is not None and args.trials == 1:
             crs_compose.set_deadline(time.monotonic() + args.timeout)
         artifact_inputs = collect_artifact_inputs_from_args(
             args,
@@ -1004,6 +1021,12 @@ def cli() -> bool | int:
                     for item in args.forward_artifacts.split(",")
                     if item.strip()
                 ]
+        if args.trials > 1 and prompt_forward_artifacts:
+            print(
+                "Error: --trials needs explicit run ids for --forward-artifacts",
+                file=sys.stderr,
+            )
+            return False
         if args.web_ui:
             # Bring up the dashboard server before the run starts so it is
             # reachable as soon as the publisher sidecar begins pushing metrics.
@@ -1014,19 +1037,27 @@ def cli() -> bool | int:
                     "Could not start WebUI server; run will continue and metrics "
                     "will be logged to the run's webui_logs directory."
                 )
-        run_rc = crs_compose.run(
-            target,
+        run_options = dict(
             run_id=args.run_id,
             build_id=args.build_id,
             sanitizer=args.sanitizer,
             diff=args.diff,
             artifact_inputs=artifact_inputs,
             forward_artifacts=forward_artifacts,
-            prompt_forward_artifacts=prompt_forward_artifacts,
             early_exit=args.early_exit,
             incremental_build=args.incremental_build,
             web_ui=args.web_ui,
         )
+        if args.trials > 1:
+            run_rc = crs_compose.run_trials(
+                target, args.trials, timeout=args.timeout, **run_options
+            )
+        else:
+            run_rc = crs_compose.run(
+                target,
+                prompt_forward_artifacts=prompt_forward_artifacts,
+                **run_options,
+            )
         if run_rc != 0:
             return run_rc
     elif args.command == "artifacts":
