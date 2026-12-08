@@ -1,9 +1,8 @@
 # Running oss-crs on macOS (Apple Silicon) — Setup Guide
 
-A step-by-step guide to get `oss-crs` running on an Apple Silicon Mac, resolving the
-three root causes found during troubleshooting: the `oss-crs-deps` image error, the
-`Killed` (exit 137) fuzzer crash, and the `cpuset` cgroup requirement that
-`oss-crs setup` cannot configure on Mac.
+A step-by-step guide to get `oss-crs` running on an Apple Silicon Mac. It covers
+the `oss-crs-deps` image error, the `Killed` (exit 137) fuzzer crash, and CPU and
+memory settings for Docker Desktop.
 
 This guide uses **Docker Desktop + Rosetta**, which is the environment the tool is
 actually built and tested against.
@@ -25,12 +24,11 @@ actually built and tested against.
    unstable for AddressSanitizer/libFuzzer binaries (they die instantly on startup).
    Fix: use **Rosetta** emulation instead of QEMU.
 
-3. **`Requested CPUs are not available` / cgroup errors.** The compose file pins
-   containers to specific CPU cores (`cpuset`), which requires cgroup delegation that
-   `oss-crs setup`'s Phase 2 **fails to configure on Mac** (it targets Docker
-   Desktop's host file layout and errors with
-   `tee: /etc/docker/daemon.json: No such file or directory`). Fix: **remove the
-   `cpuset` lines** from the compose file.
+3. **`Requested CPUs are not available` / cgroup errors.** The required `cpuset`
+   fields in the compose file must use CPU IDs available to the Docker Desktop VM.
+   Use the VM's CPU count when choosing those ranges (B3 and B4). The optional
+   `oss-crs setup` cgroup-parent step targets a Linux Docker host and can fail on
+   macOS with `tee: /etc/docker/daemon.json: No such file or directory` (B5).
 
 ---
 
@@ -81,8 +79,7 @@ In **Docker Desktop → Settings**:
 - **General tab:** enable **"Use Rosetta for x86_64/amd64 emulation on Apple Silicon."**
   *(This is the single most important toggle — it fixes the `Killed`/exit-137 fuzzer crash.)*
 - **Resources tab:** set **CPUs ≥ 8** and **Memory ≥ 16 GB**.
-  *(This Mac has 15 cores / 48 GB, so this is comfortable. If you can spare it,
-  setting Memory to 24 GB avoids having to shrink the memory limits in Part B4.)*
+  Use the smaller memory limits in B4 for a VM with about 16 GiB.
 - Click **Apply & Restart**.
 
 **Part A is done when:** Docker Desktop is running, Rosetta is enabled, resources are
@@ -123,13 +120,13 @@ docker ps
 ## B3. Confirm resources
 
 ```
-docker info | grep -iE "cpus|architecture"
+docker info --format 'CPUs: {{.NCPU}}, memory: {{.MemTotal}} bytes, architecture: {{.Architecture}}'
 ```
 
 You want CPUs ≥ 8. (Rosetta doesn't appear here; it activates automatically per
 container for amd64 images.)
 
-## B4. Edit the compose file — remove the `cpuset` lines
+## B4. Fit the compose resources to the Docker Desktop VM
 
 **Back up the file first:**
 
@@ -143,62 +140,32 @@ Open it:
 code ~/code/oss-crs/example/crs-libfuzzer/compose.yaml
 ```
 
-### BEFORE
+Both `oss_crs_infra` and `crs-libfuzzer` require `cpuset` and `memory`. With eight
+VM CPUs, `0-3` and `4-7` are valid CPU ranges. Use the CPU count from B3 to choose
+ranges. For a VM with about 16 GiB of memory, use these lower limits as a starting
+point:
 
 ```yaml
 run_env: local
 docker_registry: local
-# --- Infrastructure ---------------------------------------------------------
 oss_crs_infra:
   cpuset: "0-3"
-  memory: "16G"
-# --- CRS (crs-libfuzzer) ---------------------------------------------------
+  memory: "6G"
 crs-libfuzzer:
   cpuset: "4-7"
-  memory: "16G"
+  memory: "6G"
 ```
 
-### AFTER
-
-```yaml
-run_env: local
-docker_registry: local
-# --- Infrastructure ---------------------------------------------------------
-oss_crs_infra:
-  cpuset: "0-7"
-  memory: "16G"
-# --- CRS (crs-libfuzzer) ---------------------------------------------------
-# Pure fuzzer — no LLM or builder sidecar needed.
-crs-libfuzzer:
-  cpuset: "0-7"
-  memory: "16G"
-```
-
-**The change:** delete exactly two lines — `cpuset: "0-3"` and `cpuset: "4-7"`.
-Leave `run_env`, `docker_registry: local`, and the `memory` lines unchanged.
-
-### Memory note
-
-With `cpuset` gone, the two services request 16G + 16G = **32G** of memory limits
-combined.
-
-- If **Docker Desktop is allocated 24 GB or more:** leave both at `"16G"`.
-- If **Docker Desktop is allocated 16 GB:** lower both to `"8G"` so they fit:
-
-```yaml
-oss_crs_infra:
-  memory: "16G"
-crs-libfuzzer:
-  memory: "16G"
-```
+Leave memory available for the VM and concurrent services. The infrastructure
+limit can apply to multiple containers.
 
 **Verify the edit:**
 
 ```
-grep -n "cpuset\|memory" ~/code/oss-crs/example/crs-libfuzzer/compose.yaml
+grep -En 'cpuset|memory' ~/code/oss-crs/example/crs-libfuzzer/compose.yaml
 ```
 
-You should see the two `memory:` lines and two lines for  `cpuset`**.
+You should see two `cpuset` lines and two `memory` lines.
 
 ## B5. Do NOT run `oss-crs setup`'s cgroup step
 
@@ -257,7 +224,8 @@ uv run oss-crs run \
 |---|---|
 | `oss-crs-deps: pull access denied` | Running `prepare` on the **same single daemon** as `build-target`/`run` (B6), with the checkpoint proving the image landed |
 | `Killed` / exit 137 (ASAN under emulation) | Docker Desktop's **Rosetta** toggle (A4) |
-| `cpuset` / cgroup requirement `setup` can't satisfy | **Adjusting the `cpuset` lines** from the compose file (B4) |
+| `Requested CPUs are not available` | **Setting `cpuset` to CPU IDs available to the VM** (B3 and B4) |
+| cgroup-parent setup error on macOS | **Skipping the optional cgroup-parent setup** (B5) |
 
 ---
 
@@ -269,10 +237,9 @@ If `docker images | grep oss-crs-deps` shows nothing after a successful-looking
 
 Two possibilities:
 
-1. **A second `cpuset` injection point.** If the failing generated compose file (in
-   `/tmp/...`) still shows a `cpuset` line even after the B4 edit, the value is being
-   injected from a template default elsewhere, not just this compose file. That would
-   need tracking down in the oss-crs templates.
+1. **A CPU range exceeds the VM's allocation.** If Docker reports `Requested CPUs
+   are not available`, compare the CPU IDs in the compose file with the VM's CPU
+   count from B3. Update the ranges in B4 if the VM allocation has changed.
 
 2. **A genuine gap in how `prepare` builds/loads `oss-crs-deps` on Mac.** 
 
@@ -298,8 +265,8 @@ unset DOCKER_HOST
 docker context use desktop-linux
 docker ps                       # must be clean
 
-# Edit compose: remove both cpuset lines (see B4)
-grep -n "cpuset\|memory" ~/code/oss-crs/example/crs-libfuzzer/compose.yaml
+# Edit compose: keep both cpuset fields and fit the resources to the VM (see B4)
+grep -En 'cpuset|memory' ~/code/oss-crs/example/crs-libfuzzer/compose.yaml
 
 cd ~/code/oss-crs
 uv run oss-crs prepare --compose-file ./example/crs-libfuzzer/compose.yaml
