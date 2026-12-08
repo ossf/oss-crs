@@ -30,6 +30,7 @@ import hashlib
 import json
 import os
 import re
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -64,6 +65,8 @@ class JobResponse(BaseModel):
 
 
 job_results: dict[str, dict] = {}
+_rebuild_id_lock = threading.Lock()
+_last_allocated_rebuild_id: dict[tuple[Path, str], int] = {}
 _executor = ThreadPoolExecutor(
     max_workers=int(os.environ.get("MAX_PARALLEL_JOBS", "4"))
 )
@@ -171,6 +174,28 @@ def _validate_path_component(value: str, field_name: str) -> None:
         raise HTTPException(status_code=400, detail=f"Invalid {field_name}")
 
 
+def _reserve_rebuild_id(
+    rebuild_out_dir: Path, crs_name: str, rebuild_id: int | None
+) -> int:
+    """Atomically reserve a per-CRS rebuild_id across concurrent /build and /test jobs.
+
+    Tracks the highest allocated ID per (rebuild_out_dir, crs_name) in memory
+    in addition to scanning disk via next_rebuild_id(), so queued/in-flight jobs
+    that have not yet created their output directory never receive duplicate IDs.
+    """
+    key = (rebuild_out_dir.resolve(), crs_name)
+    with _rebuild_id_lock:
+        prev = _last_allocated_rebuild_id.get(key, 0)
+        if rebuild_id is None:
+            disk_next = next_rebuild_id(rebuild_out_dir, crs_name)
+            allocated = max(disk_next, prev + 1)
+            _last_allocated_rebuild_id[key] = allocated
+            return allocated
+        if rebuild_id > prev:
+            _last_allocated_rebuild_id[key] = rebuild_id
+        return rebuild_id
+
+
 def _cached_response_for_rebuild_id(
     cached: dict, crs_name: str, requested_rid: "int | None"
 ) -> dict:
@@ -245,9 +270,8 @@ async def submit_build(
                 return _cached_response_for_rebuild_id(existing, crs_name, rebuild_id)
 
     # Resolve rebuild_id if not provided
-    if rebuild_id is None:
-        rebuild_out_dir = Path(os.environ.get("REBUILD_OUT_DIR", "/rebuild_out"))
-        rebuild_id = next_rebuild_id(rebuild_out_dir, crs_name)
+    rebuild_out_dir = Path(os.environ.get("REBUILD_OUT_DIR", "/rebuild_out"))
+    rebuild_id = _reserve_rebuild_id(rebuild_out_dir, crs_name, rebuild_id)
 
     job_results[job_id] = {"id": job_id, "status": "queued"}
     _executor.submit(
@@ -317,9 +341,8 @@ async def run_test(
             if result is not None and result.get("exit_code") == 0:
                 return _cached_response_for_rebuild_id(existing, crs_name, rebuild_id)
 
-    if rebuild_id is None:
-        rebuild_out_dir = Path(os.environ.get("REBUILD_OUT_DIR", "/rebuild_out"))
-        rebuild_id = next_rebuild_id(rebuild_out_dir, crs_name)
+    rebuild_out_dir = Path(os.environ.get("REBUILD_OUT_DIR", "/rebuild_out"))
+    rebuild_id = _reserve_rebuild_id(rebuild_out_dir, crs_name, rebuild_id)
 
     job_results[job_id] = {"id": job_id, "status": "queued"}
     _executor.submit(

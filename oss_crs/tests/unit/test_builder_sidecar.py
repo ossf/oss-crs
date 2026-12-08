@@ -56,6 +56,7 @@ def _make_test_client():
 
     # Reset global state between tests so job_results don't bleed across tests
     server.job_results.clear()
+    server._last_allocated_rebuild_id.clear()
 
     return TestClient(server.app)
 
@@ -986,3 +987,138 @@ class TestErrorFormat:
         response = client.get("/status/totally-unknown-id")
         assert response.status_code == 404
         assert "error" in response.json()
+
+
+# ===========================================================================
+# TestConcurrentRebuildIdAllocation
+# ===========================================================================
+
+
+class TestConcurrentRebuildIdAllocation:
+    """Tests ensuring concurrent /build and /test jobs receive unique rebuild_ids."""
+
+    def _capture_submissions(self, monkeypatch):
+        import server
+
+        assigned: list[tuple[str, str, int]] = []
+
+        def fake_submit(_fn, action, job_id, **kwargs):
+            assigned.append((action, job_id, kwargs["rebuild_id"]))
+
+        monkeypatch.setattr(server._executor, "submit", fake_submit)
+        return assigned
+
+    def test_concurrent_builds_receive_distinct_rebuild_ids(
+        self, tmp_path, monkeypatch
+    ):
+        client = _make_test_client()
+        assigned = self._capture_submissions(monkeypatch)
+        with patch.dict(os.environ, {"REBUILD_OUT_DIR": str(tmp_path)}):
+            client.post(
+                "/build",
+                files={"patch": ("a.diff", b"diff A", "application/octet-stream")},
+                data={"crs_name": "crs-a", "builder_name": TEST_BUILDER_NAME},
+            )
+            client.post(
+                "/build",
+                files={"patch": ("b.diff", b"diff B", "application/octet-stream")},
+                data={"crs_name": "crs-a", "builder_name": TEST_BUILDER_NAME},
+            )
+        assert [rid for _, _, rid in assigned] == [1, 2]
+
+    def test_concurrent_build_and_test_receive_distinct_rebuild_ids(
+        self, tmp_path, monkeypatch
+    ):
+        client = _make_test_client()
+        assigned = self._capture_submissions(monkeypatch)
+        with patch.dict(os.environ, {"REBUILD_OUT_DIR": str(tmp_path)}):
+            client.post(
+                "/build",
+                files={"patch": ("a.diff", b"diff A", "application/octet-stream")},
+                data={"crs_name": "crs-a", "builder_name": TEST_BUILDER_NAME},
+            )
+            client.post(
+                "/test",
+                files={"patch": ("b.diff", b"diff B", "application/octet-stream")},
+                data={"crs_name": "crs-a"},
+            )
+        assert [rid for _, _, rid in assigned] == [1, 2]
+
+    def test_implicit_rebuild_id_skips_in_flight_explicit_rebuild_id(
+        self, tmp_path, monkeypatch
+    ):
+        client = _make_test_client()
+        assigned = self._capture_submissions(monkeypatch)
+        with patch.dict(os.environ, {"REBUILD_OUT_DIR": str(tmp_path)}):
+            client.post(
+                "/build",
+                files={"patch": ("a.diff", b"diff A", "application/octet-stream")},
+                data={
+                    "crs_name": "crs-a",
+                    "builder_name": TEST_BUILDER_NAME,
+                    "rebuild_id": "1",
+                },
+            )
+            client.post(
+                "/build",
+                files={"patch": ("b.diff", b"diff B", "application/octet-stream")},
+                data={"crs_name": "crs-a", "builder_name": TEST_BUILDER_NAME},
+            )
+        assert [rid for _, _, rid in assigned] == [1, 2]
+
+    def test_allocation_respects_existing_disk_dirs(self, tmp_path, monkeypatch):
+        (tmp_path / "crs-a" / "5").mkdir(parents=True)
+        client = _make_test_client()
+        assigned = self._capture_submissions(monkeypatch)
+        with patch.dict(os.environ, {"REBUILD_OUT_DIR": str(tmp_path)}):
+            client.post(
+                "/build",
+                files={"patch": ("a.diff", b"diff A", "application/octet-stream")},
+                data={"crs_name": "crs-a", "builder_name": TEST_BUILDER_NAME},
+            )
+            client.post(
+                "/build",
+                files={"patch": ("b.diff", b"diff B", "application/octet-stream")},
+                data={"crs_name": "crs-a", "builder_name": TEST_BUILDER_NAME},
+            )
+        assert [rid for _, _, rid in assigned] == [6, 7]
+
+    def test_allocation_is_independent_per_crs(self, tmp_path, monkeypatch):
+        client = _make_test_client()
+        assigned = self._capture_submissions(monkeypatch)
+        with patch.dict(os.environ, {"REBUILD_OUT_DIR": str(tmp_path)}):
+            client.post(
+                "/build",
+                files={"patch": ("a.diff", b"diff A", "application/octet-stream")},
+                data={"crs_name": "crs-a", "builder_name": TEST_BUILDER_NAME},
+            )
+            client.post(
+                "/build",
+                files={"patch": ("b.diff", b"diff B", "application/octet-stream")},
+                data={"crs_name": "crs-b", "builder_name": TEST_BUILDER_NAME},
+            )
+            client.post(
+                "/build",
+                files={"patch": ("c.diff", b"diff C", "application/octet-stream")},
+                data={"crs_name": "crs-a", "builder_name": TEST_BUILDER_NAME},
+            )
+            client.post(
+                "/build",
+                files={"patch": ("d.diff", b"diff D", "application/octet-stream")},
+                data={"crs_name": "crs-b", "builder_name": TEST_BUILDER_NAME},
+            )
+        assert [rid for _, _, rid in assigned] == [1, 1, 2, 2]
+
+    def test_reserve_rebuild_id_thread_safe(self, tmp_path):
+        from concurrent.futures import ThreadPoolExecutor
+        import server
+
+        _make_test_client()
+        with ThreadPoolExecutor(max_workers=20) as pool:
+            ids = list(
+                pool.map(
+                    lambda _i: server._reserve_rebuild_id(tmp_path, "crs-a", None),
+                    range(20),
+                )
+            )
+        assert set(ids) == set(range(1, 21))
