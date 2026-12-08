@@ -70,6 +70,10 @@ The example below uses **crs-libfuzzer**, a lightweight CRS that runs libFuzzer 
 See [`./example/crs-libfuzzer/compose.yaml`](example/crs-libfuzzer/compose.yaml) for the full configuration.
 
 ```bash
+# Optional: check the compose file without building anything
+uv run oss-crs check \
+  --compose-file ./example/crs-libfuzzer/compose.yaml
+
 # Prepare the CRS (pull images, set up dependencies)
 uv run oss-crs prepare \
   --compose-file ./example/crs-libfuzzer/compose.yaml

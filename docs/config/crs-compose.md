@@ -359,4 +359,34 @@ The configuration is validated using Pydantic with the following rules:
    - Invalid examples: `"../evil"`, `"."`, `"my/crs"`, `"my crs"`
    - Valid examples: `"my-crs"`, `"ATLANTIS"`, `"myLocalCRS"`
 
+### Checking a compose file
+
+`oss-crs check` runs these rules, plus the checks `run` would do later, without
+cloning, building or running anything:
+
+```bash
+uv run oss-crs check --compose-file ./example/crs-libfuzzer/compose.yaml
+```
+
+It reports every problem at once instead of stopping at the first:
+
+| Check | Level | What it looks at |
+|-------|-------|------------------|
+| `compose` | error | The rules above, one line per invalid field |
+| `source` | error | `local_path` exists and contains `oss-crs/crs.yaml` |
+| `source` | warning | A `url` entry is not cloned yet (CRS-level checks are skipped), or the checkout's origin differs from `source.url` |
+| `crs-config` | error | `oss-crs/crs.yaml` parses and validates |
+| `crs-files` | error | The `prepare_phase.hcl` file and every build and run-module Dockerfile exist |
+| `env` | error / warning | `required_envs` are set; optional `additional_env` references are resolvable |
+| `llm` | error | LiteLLM config and its env vars, and `required_llms` against the model list (the external `/models` call is skipped with `--offline`) |
+| `llm` | warning | `required_llms` or `llm_budget` without an `llm_config` |
+| `ca-certs` | error | The `extra_ca_certs` bundle is a valid PEM file |
+| `resources` | warning | cpusets use CPUs this host lacks, two CRSs share CPUs, or memory limits exceed host memory |
+
+Options:
+
+- `--json`: print the findings as JSON, for CI.
+- `--strict`: exit non-zero on warnings too. By default only errors fail.
+- `--skip-host-checks`: skip the `resources` checks, for compose files meant for another machine.
+
 ---
