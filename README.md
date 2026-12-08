@@ -26,6 +26,9 @@ Prefer to watch first? See [Videos & Presentations](docs/presentations.md) for n
 ### 1. Set Up Your Environment (Optional)
 
 ```bash
+# Check Docker, required tools, disk space and host limits (changes nothing)
+uv run oss-crs doctor
+
 uv run oss-crs setup
 ```
 
