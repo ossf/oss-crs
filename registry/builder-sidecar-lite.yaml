@@ -3,4 +3,4 @@ description: "Lightweight Builder Sidecar Test Fixture"
 type:
   - bug-fixing
 source:
-  local_path: oss-crs/oss_crs/tests/integration/fixtures/builder-sidecar-lite
+  local_path: oss_crs/tests/integration/fixtures/builder-sidecar-lite

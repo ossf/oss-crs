@@ -39,12 +39,28 @@ class CRSSource(BaseModel):
         return self
 
 
-def resolve_source_from_registry(crs_name: str) -> CRSSource:
+REPO_ROOT = Path(__file__).resolve().parents[3]
+REGISTRY_DIR = REPO_ROOT / "registry"
+
+
+def resolve_registry_local_path(local_path: str, repo_root: Path = REPO_ROOT) -> Path:
+    """Resolve a registry entry's ``local_path``.
+
+    Registry files ship with the repository, so a relative path is taken
+    relative to the repository root rather than the caller's working directory.
+    """
+    path = Path(local_path).expanduser()
+    return path if path.is_absolute() else (repo_root / path).resolve()
+
+
+def resolve_source_from_registry(
+    crs_name: str, registry_dir: Path = REGISTRY_DIR
+) -> CRSSource:
     """Resolve CRS source from the registry directory.
 
-    Looks up registry/<crs-name>.yaml and returns a CRSSource.
+    Looks up registry/<crs-name>.yaml and returns a CRSSource. A relative
+    ``local_path`` is resolved against the repository root.
     """
-    registry_dir = Path(__file__).resolve().parents[3] / "registry"
     registry_file = registry_dir / f"{crs_name}.yaml"
     if not registry_file.exists():
         raise ValueError(
@@ -56,7 +72,10 @@ def resolve_source_from_registry(crs_name: str) -> CRSSource:
     source_data = data.get("source")
     if source_data is None:
         raise ValueError(f"Registry file {registry_file} is missing 'source' field")
-    return CRSSource(**source_data)
+    source = CRSSource(**source_data)
+    if source.local_path is not None:
+        source.local_path = str(resolve_registry_local_path(source.local_path))
+    return source
 
 
 class ResourceConfig(BaseModel):

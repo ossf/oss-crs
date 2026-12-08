@@ -1,0 +1,49 @@
+name: Registry
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "registry/*.yaml"
+      - "registry/*.yml"
+      - "oss_crs/src/registry_check.py"
+      - ".github/workflows/registry.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Validate registry entries
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: true
+      - run: uv sync --frozen --dev
+      - name: Offline checks (all entries)
+        run: uv run python -m oss_crs.src.registry_check
+      - name: Online checks (changed entries)
+        # Only clones oss-crs/crs.yaml from each changed entry's repository;
+        # nothing from those repositories is executed.
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [ -z "${BASE_SHA}" ]; then
+            uv run python -m oss_crs.src.registry_check --online
+            exit $?
+          fi
+          mapfile -t changed < <(git diff --name-only --diff-filter=d "${BASE_SHA}" HEAD -- 'registry/*.yaml' 'registry/*.yml')
+          if [ "${#changed[@]}" -eq 0 ]; then
+            echo "No registry entries changed."
+            exit 0
+          fi
+          uv run python -m oss_crs.src.registry_check --online "${changed[@]}"

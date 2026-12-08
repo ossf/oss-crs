@@ -17,10 +17,12 @@ source:
 
 | Field | Description |
 |---|---|
-| `name` | Unique identifier for the CRS |
-| `type` | List of CRS capabilities — `bug-finding`, `bug-fixing`, `auditing`, `bug-finding-triage`, `seed-filter`, `bug-fixing-ensemble`, or a combination |
+| `name` | Unique identifier for the CRS. Must equal the file name without `.yaml`, since compose entries are looked up by file name. It may differ from the `name` in the CRS's own `oss-crs/crs.yaml` |
+| `description` | *(Optional)* One-line description |
+| `type` | List of CRS capabilities — `bug-finding`, `bug-fixing`, `auditing`, `bug-finding-triage`, `seed-filter`, `bug-fixing-ensemble`, `harness-gen`, or a combination. Must match the `type` in the CRS's `oss-crs/crs.yaml` |
 | `source.url` | Git repository URL containing the CRS implementation |
-| `source.ref` | Git branch or tag to use |
+| `source.ref` | Git branch or tag to use (not a commit SHA: `oss-crs prepare` clones with `--branch`) |
+| `source.local_path` | Instead of `url`/`ref`, a CRS directory inside this repository, relative to the repository root (used for test fixtures) |
 
 ### Registry as Source of Truth
 
@@ -100,6 +102,22 @@ To register a new CRS:
 
 1. Ensure your CRS follows the [CRS Development Guide](crs-development-guide.md).
 2. Create `registry/<crs-name>.yaml` with the required fields.
-3. Submit a pull request for review.
+3. Validate it (see below).
+4. Submit a pull request for review.
+
+### Validating Registry Entries
+
+```bash
+# Offline: fields, names, types, and local_path entries (also part of `uv run verify`)
+uv run python -m oss_crs.src.registry_check
+
+# Online: also check that the ref exists as a branch or tag, and that the
+# oss-crs/crs.yaml at that ref is valid and declares the same type
+uv run python -m oss_crs.src.registry_check --online registry/<crs-name>.yaml
+```
+
+The online check fetches only `oss-crs/crs.yaml` (a shallow, sparse clone) and
+runs nothing from the repository. Pull requests that change `registry/` run both
+checks in CI, the online one for the changed entries only.
 
 See [CONTRIBUTING.md](../CONTRIBUTING.md) for contribution guidelines.
