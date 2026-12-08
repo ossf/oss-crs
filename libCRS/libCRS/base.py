@@ -70,8 +70,10 @@ class CRSUtils(ABC):
         Args:
             src_path: Local source path.
             dst_path: Destination path within build output directory.
-            rebuild_id: Required during run phase, forbidden during build-target phase.
-                        Detected via OSS_CRS_CURRENT_PHASE env var.
+            rebuild_id: Accepted for compatibility and ignored by LocalCRSUtils.
+                        Output is always written under OSS_CRS_BUILD_OUT_DIR; a
+                        rebuild container mounts its own rebuild output directory
+                        there, so no rebuild ID is needed to target it.
         """
         pass
 

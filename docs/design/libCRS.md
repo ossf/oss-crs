@@ -167,6 +167,7 @@ $ libCRS submit-build-output <src_path> <dst_path>
 |---|---|
 | `src_path` | Source file/directory path inside the container |
 | `dst_path` | Destination path on the build output filesystem |
+| `--rebuild-id` | *(Ignored)* Accepted for compatibility. Output always goes to `OSS_CRS_BUILD_OUT_DIR`; inside a rebuild container started by the builder sidecar, that directory is the rebuild's own output directory. |
 
 **Example** — Submit a compiled binary after target build:
 ```bash
@@ -185,6 +186,7 @@ $ libCRS download-build-output <src_path> <dst_path>
 |---|---|
 | `src_path` | Source path on the build output filesystem |
 | `dst_path` | Destination path inside the container |
+| `--rebuild-id` | *(Optional)* Download from that rebuild's output (`OSS_CRS_REBUILD_OUT_DIR/<crs_name>/<rebuild_id>/<src_path>`) instead of the build-target output. Inside a rebuild container, `OSS_CRS_REBUILD_ID` is used when the flag is omitted. |
 
 **Example** — Retrieve a compiled binary during the run phase:
 ```bash
