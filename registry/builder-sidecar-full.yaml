@@ -3,4 +3,4 @@ description: "Full Builder Sidecar Test Fixture"
 type:
   - bug-fixing
 source:
-  local_path: oss-crs/oss_crs/tests/integration/fixtures/builder-sidecar-full
+  local_path: oss_crs/tests/integration/fixtures/builder-sidecar-full
