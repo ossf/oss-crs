@@ -1,0 +1,7 @@
+name: crs-agentic-triage
+description: "Hybrid Deterministic + Agentic Vulnerability Triage CRS"
+type:
+  - bug-finding-triage
+source:
+  url: https://github.com/kunalsz/crs-agentic-triage.git
+  ref: main
