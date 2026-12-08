@@ -832,6 +832,40 @@ The operator passes data via `oss-crs run`:
 - `--bug-candidate <file>` — Bug-candidate report file → `FETCH_DIR/bug-candidates/`
 - `--bug-candidate-dir <dir>` — Bug-candidate report directory → `FETCH_DIR/bug-candidates/`
 
+### Delta Mode and the Reference Diff
+
+`--diff` (on `oss-crs build-target` or `oss-crs run`) stages the file for
+CRSs to fetch: OSS-CRS copies it to `FETCH_DIR/diffs/ref.diff` and does not
+apply it to the target source. The source that gets built is still the one
+checked out by the OSS-Fuzz project's Dockerfile, or the tree passed with
+`--target-source-path`
+(see [Target Project](config/target-project.md#source-path-semantics)).
+
+What the diff means is up to the CRS that fetches it. A delta-mode bug-finding
+CRS can treat the diff as the change under review and assume the built target
+already contains it. In that workflow, provide a git checkout of the
+post-change source yourself, and pass the same `--target-source-path` to both
+phases so `run` uses the matching build:
+
+```bash
+uv run oss-crs build-target \
+  --compose-file ./my-crs-compose.yaml \
+  --fuzz-proj-path ~/oss-fuzz/projects/libxml2 \
+  --target-source-path ./libxml2-with-change \
+  --diff ./change.diff
+
+uv run oss-crs run \
+  --compose-file ./my-crs-compose.yaml \
+  --fuzz-proj-path ~/oss-fuzz/projects/libxml2 \
+  --target-source-path ./libxml2-with-change \
+  --target-harness xml \
+  --diff ./change.diff
+```
+
+If the source does not contain the change, a CRS that relies on the diff will
+search for code that is not in the binary, and the run can end without
+findings rather than with an error.
+
 ### Forwarding Artifacts Across Runs
 
 Use `--forward-artifacts` to seed a new run from artifacts produced by prior
