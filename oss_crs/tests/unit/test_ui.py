@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 from rich.console import Console
 
+from oss_crs.src.crs import _compose_failure_error
 from oss_crs.src.ui import (
     MAX_ERROR_OUTPUT_LINES,
     MultiTaskProgress,
@@ -902,3 +903,136 @@ def test_run_command_with_streaming_output_keeps_full_success_output(
 
     assert result.success is True
     assert result.output == "\n".join(f"log line {i}" for i in range(total))
+
+
+ROOT_ERROR = (
+    "Command failed with exit code 1:\ndocker compose build\n\nno space left on device"
+)
+
+
+def _render(progress: MultiTaskProgress) -> str:
+    out = io.StringIO()
+    Console(file=out, width=200, force_terminal=False).print(progress._build_display())
+    return out.getvalue()
+
+
+def _nested_failure_progress(extra_in_middle: str = "") -> MultiTaskProgress:
+    """Three nested levels where only the innermost task really fails."""
+    progress = MultiTaskProgress(tasks=[], title="test")
+
+    def innermost(p):
+        return TaskResult(success=False, error=ROOT_ERROR)
+
+    def middle(p):
+        p.add_task("inner", innermost)
+        result = p.run_added_tasks()
+        return TaskResult(success=False, error=result.error + extra_in_middle)
+
+    def outer(p):
+        p.add_task("middle", middle)
+        return p.run_added_tasks()
+
+    progress.add_task("outer", outer)
+    progress.run_added_tasks()
+    return progress
+
+
+def test_nested_failure_shows_root_error_once() -> None:
+    rendered = _render(_nested_failure_progress())
+
+    assert rendered.count("no space left on device") == 1
+    assert "Error: inner" in rendered
+    assert "Error: middle" not in rendered
+    assert "Error: outer" not in rendered
+
+
+def test_nested_failure_keeps_text_added_by_an_ancestor() -> None:
+    rendered = _render(_nested_failure_progress(extra_in_middle="\nextra context"))
+
+    assert rendered.count("no space left on device") == 1
+    assert rendered.count("extra context") == 1
+    assert "Error: inner" in rendered
+    assert "Error: middle" in rendered
+
+
+def test_unrelated_failures_are_all_shown() -> None:
+    progress = MultiTaskProgress(tasks=[], title="test")
+    progress.add_task("a", lambda p: TaskResult(success=False, error="boom a"))
+    progress.run_added_tasks()
+    rendered = _render(progress)
+
+    assert rendered.count("boom a") == 1
+    assert "Error: a" in rendered
+
+
+def test_docker_compose_build_failure_includes_compose_file_once(
+    monkeypatch, tmp_path
+) -> None:
+    compose = tmp_path / "docker-compose.yaml"
+    compose.write_text("services:\n  marker-service: {}\n")
+    progress = MultiTaskProgress(
+        tasks=[],
+        title="test",
+        console=Console(file=io.StringIO(), force_interactive=False, width=120),
+    )
+    monkeypatch.setattr(
+        "oss_crs.src.ui.subprocess.Popen",
+        lambda *args, **kwargs: _FakeStreamingProcess(["no space\n"], returncode=1),
+    )
+    progress.add_task("build", lambda p: p.docker_compose_build("proj", compose))
+
+    with progress:
+        result = progress.run_added_tasks()
+
+    assert result.error is not None
+    assert result.error.count("marker-service") == 1
+
+
+def test_compose_failure_error_does_not_repeat_content_already_in_error() -> None:
+    contents = "services:\n  marker-service: {}\n"
+    child_error = (
+        f"build failed\n📝 Docker compose file contents:\n---\n{contents}\n---"
+    )
+
+    error = _compose_failure_error(child_error, child_error, contents)
+
+    assert error.count("marker-service") == 1
+    assert error.count("build failed") == 1
+
+
+def test_compose_failure_error_adds_missing_output_and_file() -> None:
+    contents = "services:\n  marker-service: {}\n"
+
+    error = _compose_failure_error("outputs missing", "compose run output", contents)
+
+    assert error.count("outputs missing") == 1
+    assert error.count("compose run output") == 1
+    assert error.count("marker-service") == 1
+
+
+def test_headless_nested_failure_prints_root_error_once() -> None:
+    out = io.StringIO()
+    progress = MultiTaskProgress(
+        tasks=[],
+        title="test",
+        console=Console(file=out, force_interactive=False, width=200),
+    )
+
+    def middle(p):
+        p.add_task("inner", lambda p2: TaskResult(success=False, error=ROOT_ERROR))
+        result = p.run_added_tasks()
+        return TaskResult(success=False, error=result.error + "\nextra context")
+
+    def outer(p):
+        p.add_task("middle", middle)
+        return p.run_added_tasks()
+
+    progress.add_task("outer", outer)
+    with progress:
+        progress.run_added_tasks()
+
+    printed = out.getvalue()
+    assert printed.count("no space left on device") == 1
+    assert printed.count("extra context") == 1
+    assert "Error (inner)" in printed
+    assert "Error (outer)" not in printed

@@ -754,17 +754,29 @@ class CRS:
             result = progress.run_added_tasks()
             if result.success:
                 return TaskResult(success=True)
-            docker_compose_contents = docker_compose_path.read_text()
-            error = result.error or ""
-            error += "\n"
-            if docker_compose_output:
-                error += (
-                    f"📝 Docker compose output:\n---\n{docker_compose_output}\n---\n"
-                )
-            error += (
-                f"📝 Docker compose file contents:\n---\n{docker_compose_contents}\n---"
+            return TaskResult(
+                success=False,
+                error=_compose_failure_error(
+                    result.error, docker_compose_output, docker_compose_path.read_text()
+                ),
             )
-            return TaskResult(success=False, error=error)
+
+
+def _compose_failure_error(
+    error: Optional[str], compose_output: str, compose_contents: str
+) -> str:
+    """Append compose output and file contents to ``error``, each at most once.
+
+    A failed ``docker compose build`` already puts both in ``error``, so only
+    text that ``error`` does not yet contain is added.
+    """
+    error = error or ""
+    extra = ""
+    if compose_output and compose_output not in error:
+        extra += f"📝 Docker compose output:\n---\n{compose_output}\n---\n"
+    if compose_contents not in error:
+        extra += f"📝 Docker compose file contents:\n---\n{compose_contents}\n---"
+    return f"{error}\n{extra}" if extra else error
 
 
 def get_image_content_hash(

@@ -160,6 +160,36 @@ class MultiTaskProgress:
                 return parent
         return None
 
+    def _is_descendant(self, task_id: str, ancestor: str) -> bool:
+        """Whether ``ancestor`` is somewhere above ``task_id`` in the task tree."""
+        parent = self._get_task_parent(task_id)
+        while parent is not None:
+            if parent == ancestor:
+                return True
+            parent = self._get_task_parent(parent)
+        return False
+
+    def _own_error_text(self, task_id: str) -> str:
+        """The error text of ``task_id`` minus what its failed subtasks already show.
+
+        A failed task usually returns its failing subtask's error unchanged, so
+        every ancestor would repeat the same root cause. Only text an ancestor
+        adds on top of that is kept.
+        """
+        text = self.error_info[task_id]
+        for other, status in self.statuses.items():
+            if (
+                status in (TaskStatus.FAILED, TaskStatus.STOPPED)
+                and other in self.error_info
+                and self._is_descendant(other, task_id)
+            ):
+                sub = self.error_info[other]
+                if sub in text:
+                    text = text.replace(sub, "").strip()
+                elif text in sub:
+                    return ""
+        return text
+
     def _check_early_exit(self) -> bool:
         """Check if any artifact files exist in watched directories."""
         if not self.early_exit_config:
@@ -314,17 +344,18 @@ class MultiTaskProgress:
             ):
                 # Find the parent of this task and check if cleanup is complete
                 parent = self._get_task_parent(task_id)
-                if parent in self._cleanup_complete:
+                error_text = self._own_error_text(task_id)
+                if parent in self._cleanup_complete and error_text:
                     display_name = self._display_names.get(task_id, task_id)
                     if status == TaskStatus.STOPPED:
                         panel = Panel(
-                            f"[yellow]{escape(self.error_info[task_id])}[/yellow]",
+                            f"[yellow]{escape(error_text)}[/yellow]",
                             title=f"[bold yellow]Stopped: {escape(display_name)}[/bold yellow]",
                             border_style="yellow",
                         )
                     else:
                         panel = Panel(
-                            f"[red]{escape(self.error_info[task_id])}[/red]",
+                            f"[red]{escape(error_text)}[/red]",
                             title=f"[bold red]Error: {escape(display_name)}[/bold red]",
                             border_style="red",
                         )
@@ -381,9 +412,10 @@ class MultiTaskProgress:
     def set_error_info(self, task_name: str, error: str) -> None:
         """Set error message for a failed task."""
         self.error_info[task_name] = error
-        if self._headless:
+        error_text = self._own_error_text(task_name)
+        if self._headless and error_text:
             self._print_headless(
-                f"[bold red]Error ({self._task_label(task_name)}):[/bold red] {escape(error)}"
+                f"[bold red]Error ({self._task_label(task_name)}):[/bold red] {escape(error_text)}"
             )
         if self._live:
             self._live.update(self._build_display())
