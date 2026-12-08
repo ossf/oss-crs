@@ -20,8 +20,8 @@ actually built and tested against.
    daemons (due to Colima profile switching). Fix: run all phases against **one**
    daemon, and verify the image exists after `prepare`.
 
-2. **`Killed` / exit 137 when the fuzzer starts.** The fuzzing images are amd64-only.
-   On Apple Silicon they run under emulation. Colima's default QEMU emulation is
+2. **`Killed` / exit 137 when the fuzzer starts.** Images built for `linux/amd64`
+   run under emulation on Apple Silicon. Colima's default QEMU emulation is
    unstable for AddressSanitizer/libFuzzer binaries (they die instantly on startup).
    Fix: use **Rosetta** emulation instead of QEMU.
 
@@ -218,6 +218,9 @@ From `~/code/oss-crs`:
 uv run oss-crs prepare --compose-file ./example/crs-libfuzzer/compose.yaml
 ```
 
+If `prepare` fails while installing FastAPI in the runner sidecar, see
+[Runner sidecar fails to install FastAPI](#runner-sidecar-fails-to-install-fastapi).
+
 ### CHECKPOINT — this must pass before continuing
 
 ```
@@ -260,6 +263,27 @@ uv run oss-crs run \
 | `cpuset` / cgroup requirement `setup` can't satisfy | **Adjusting the `cpuset` lines** from the compose file (B4) |
 
 ---
+
+## Runner sidecar fails to install FastAPI
+
+If `prepare` reports `No matching distribution found for fastapi>=0.162.6` while
+building `oss-crs-runner-sidecar`, check the platform of its
+`gcr.io/oss-fuzz-base/base-runner` image. The tag has both `linux/arm64` and
+`linux/amd64` variants. The `arm64` variant observed on Apple Silicon ships with
+Python 3.8.10, while FastAPI 0.162.6 requires Python 3.11 or later. The `amd64`
+variant tested ships with Python 3.11.13.
+
+From the repository root, build only the sidecar on each platform to isolate the
+dependency error. The `arm64` build reproduces the error with the affected base
+image. The `amd64` build should finish with amd64 emulation enabled.
+
+```bash
+docker buildx build --platform linux/arm64 --output=type=cacheonly oss-crs-infra/runner-sidecar
+docker buildx build --platform linux/amd64 --output=type=cacheonly oss-crs-infra/runner-sidecar
+```
+
+If a later `oss-crs-deps` build fails with `unable to load seccomp BPF program`,
+see the Nix build discussion in [issue #570](https://github.com/ossf/oss-crs/issues/570).
 
 ## If the checkpoint (B6) fails
 
