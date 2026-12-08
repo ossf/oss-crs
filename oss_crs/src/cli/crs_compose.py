@@ -15,6 +15,7 @@ from ..utils import get_console, log_success, log_error, log_warning, log_dim
 from .artifacts import handle_artifacts
 from .archive import handle_archive
 from .clean import add_clean_command, handle_clean
+from .doctor import add_doctor_command, handle_doctor
 from .setup import add_setup_command, handle_setup
 from .export import handle_export
 from .import_cmd import handle_import
@@ -887,6 +888,7 @@ def cli() -> bool | int:
     add_gen_compose_command(subparsers)
     add_clean_command(subparsers, add_common_arguments, add_target_arguments)
     add_setup_command(subparsers)
+    add_doctor_command(subparsers, DEFAULT_WORK_DIR)
     add_web_ui_command(subparsers)
     add_list_harnesses_command(subparsers, DEFAULT_WORK_DIR)
 
@@ -913,6 +915,9 @@ def cli() -> bool | int:
 
     if args.command == "list-harnesses":
         return handle_list_harnesses(args)
+
+    if args.command == "doctor":
+        return handle_doctor(args)
 
     # Handle gen-compose early - it doesn't need CRSCompose initialization
     if args.command == "gen-compose":

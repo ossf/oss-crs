@@ -87,6 +87,46 @@ Checking requirements...
 All checks passed! Your system is ready for cgroup-parent mode.
 ```
 
+## Checking the Whole Host
+
+`oss-crs setup --check` covers only cgroup-parent mode. `oss-crs doctor` checks
+everything else a run depends on and prints a fix for each problem. Like
+`--check`, it changes nothing.
+
+```bash
+$ oss-crs doctor
+  ok      docker            Docker 27.3.1 on Ubuntu 24.04 LTS
+  ok      compose           Docker Compose 2.29.7
+  ok      buildx            buildx v0.17.1 (driver: docker)
+  ok      docker-resources  Docker can use 32 CPUs and 62.7 GiB of memory
+  ok      architecture      daemon x86_64, host x86_64
+  info    cgroups           cgroup-parent mode is not configured (optional): ...
+                            hint: `oss-crs setup --check` shows the details; `oss-crs setup` configures it.
+  ok      git               /usr/bin/git
+  ok      zstd              /usr/bin/zstd
+  ok      work-dir          412.0 GiB free for work dir /home/me/oss-crs/.oss-crs-workdir
+  ok      docker-disk       412.0 GiB free for Docker data /var/lib/docker
+  warning inotify           fs.inotify.max_user_instances is 128; parallel runs can hit ...
+                            hint: sudo sysctl fs.inotify.max_user_instances=1024 ...
+0 failures, 1 warning
+```
+
+| Check | Fails when | Warns when |
+|-------|------------|------------|
+| `docker` | the CLI is missing or the daemon is unreachable | |
+| `compose` | the Compose v2 plugin is missing or older than v2 | |
+| `buildx` | buildx is missing | the active builder's driver is not `docker` ([#142](https://github.com/ossf/oss-crs/issues/142)) |
+| `docker-resources` | | Docker has fewer than 8 CPUs or 16 GiB of memory |
+| `architecture` | | the daemon is arm64, so x86_64 targets run under emulation |
+| `cgroups` (Linux) | | Docker uses cgroup v1. Not configuring cgroup-parent mode is only `info` |
+| `git` / `zstd` | `git` is missing | `zstd` is missing (only `export`/`import` need it) |
+| `work-dir` / `docker-disk` | under 10 GiB free, or the work dir is not writable | under 50 GiB free |
+| `inotify` (Linux) | | `fs.inotify.max_user_instances` is below 1024 ([#130](https://github.com/ossf/oss-crs/issues/130)) |
+
+Docker-dependent checks are skipped when the daemon cannot be reached.
+`--json` prints machine-readable output, and `--strict` exits non-zero on
+warnings as well as failures. `--work-dir` selects the work directory to check.
+
 ## Auto-Detection
 
 Once setup is complete, `oss-crs build-target` and `oss-crs run` will automatically detect cgroup-parent availability:
