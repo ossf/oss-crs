@@ -14,6 +14,7 @@ from ..constants import WEBUI_CONTAINER_NAME, WEBUI_DEFAULT_PORT
 from ..utils import get_console, log_success, log_error, log_warning, log_dim
 from .artifacts import handle_artifacts
 from .archive import handle_archive
+from .check import add_check_arguments, handle_check
 from .clean import add_clean_command, handle_clean
 from .setup import add_setup_command, handle_setup
 from .export import handle_export
@@ -402,7 +403,15 @@ def add_archive_command(subparsers):
 
 
 def add_check_command(subparsers):
-    pass
+    check = subparsers.add_parser(
+        "check",
+        help=(
+            "Validate a compose file and its CRS configs without cloning, "
+            "building or running anything"
+        ),
+    )
+    add_common_arguments(check)
+    add_check_arguments(check)
 
 
 def add_web_ui_command(subparsers):
@@ -925,6 +934,10 @@ def cli() -> bool | int:
             print(f"Error: Failed to generate compose: {e}", file=sys.stderr)
             return False
 
+    # Handle check early - it must not clone CRS repos or touch the work-dir
+    if args.command == "check":
+        return handle_check(args)
+
     # Handle clean early - it manages its own CRSCompose initialization
     if args.command == "clean":
         return handle_clean(args)
@@ -1055,8 +1068,6 @@ def cli() -> bool | int:
         )
     elif args.command == "export":
         return handle_export(args, crs_compose)
-    elif args.command == "check":
-        pass
     return True
 
 

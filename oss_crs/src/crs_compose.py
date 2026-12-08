@@ -185,6 +185,75 @@ def _lifecycle_needed(crs_list) -> bool:
     )
 
 
+def collect_required_env_issues(crs_list) -> tuple[list[str], list[str]]:
+    """Check CRS-declared required_envs and additional_env references.
+
+    Returns ``(errors, warnings)``. Each item of *crs_list* needs ``name``,
+    ``config`` and (optionally) ``resource``, so callers can pass lightweight
+    stand-ins instead of fully initialized :class:`CRS` objects.
+    """
+    errors: list[str] = []
+    warnings: list[str] = []
+    host_envs = set(os.environ)
+
+    for crs in crs_list:
+        required_envs = getattr(crs.config, "required_envs", None)
+        required_env_set = set(required_envs or [])
+
+        additional_envs: set[str] = set()
+
+        def inspect_additional_env(env_map: dict[str, object], *, source: str) -> None:
+            for key, value in env_map.items():
+                if additional_env_value_is_resolved(value, host_envs):
+                    additional_envs.add(key)
+                    continue
+                if key in required_env_set:
+                    continue
+                missing_refs = ", ".join(
+                    sorted(unresolved_env_references(value, host_envs))
+                )
+                warnings.append(
+                    f"CRS '{crs.name}' optional {source} additional_env "
+                    f"'{key}' references unset host environment variable(s): "
+                    f"{missing_refs}. Set them to enable this optional env, "
+                    f"or add '{key}' to required_envs if it is mandatory."
+                )
+
+        resource = getattr(crs, "resource", None)
+        if resource is not None and getattr(resource, "additional_env", None):
+            inspect_additional_env(
+                resource.additional_env,
+                source="CRS entry",
+            )
+        target_build_phase = getattr(crs.config, "target_build_phase", None)
+        if target_build_phase is not None:
+            for build in target_build_phase.builds:
+                inspect_additional_env(
+                    build.additional_env,
+                    source="build",
+                )
+        crs_run_phase = getattr(crs.config, "crs_run_phase", None)
+        if crs_run_phase is not None:
+            for module in crs_run_phase.modules.values():
+                inspect_additional_env(
+                    module.additional_env,
+                    source="run module",
+                )
+
+        available = host_envs | additional_envs
+        missing = required_env_set - available
+        if missing:
+            env_list = ", ".join(sorted(missing))
+            errors.append(
+                f"CRS '{crs.name}' requires environment variables "
+                f"{env_list} but they were not provided. "
+                f"Please set them in the host environment or provide them "
+                "through additional_env."
+            )
+
+    return errors, warnings
+
+
 class CRSCompose:
     @classmethod
     def from_yaml_file(
@@ -1676,66 +1745,7 @@ class CRSCompose:
 
     def _validate_required_envs(self) -> TaskResult:
         """Validate that all CRS-declared required_envs are available."""
-        errors: list[str] = []
-        warnings: list[str] = []
-        host_envs = set(os.environ)
-
-        for crs in self.crs_list:
-            required_envs = getattr(crs.config, "required_envs", None)
-            required_env_set = set(required_envs or [])
-
-            additional_envs: set[str] = set()
-
-            def inspect_additional_env(
-                env_map: dict[str, object], *, source: str
-            ) -> None:
-                for key, value in env_map.items():
-                    if additional_env_value_is_resolved(value, host_envs):
-                        additional_envs.add(key)
-                        continue
-                    if key in required_env_set:
-                        continue
-                    missing_refs = ", ".join(
-                        sorted(unresolved_env_references(value, host_envs))
-                    )
-                    warnings.append(
-                        f"CRS '{crs.name}' optional {source} additional_env "
-                        f"'{key}' references unset host environment variable(s): "
-                        f"{missing_refs}. Set them to enable this optional env, "
-                        f"or add '{key}' to required_envs if it is mandatory."
-                    )
-
-            resource = getattr(crs, "resource", None)
-            if resource is not None and getattr(resource, "additional_env", None):
-                inspect_additional_env(
-                    resource.additional_env,
-                    source="CRS entry",
-                )
-            target_build_phase = getattr(crs.config, "target_build_phase", None)
-            if target_build_phase is not None:
-                for build in target_build_phase.builds:
-                    inspect_additional_env(
-                        build.additional_env,
-                        source="build",
-                    )
-            crs_run_phase = getattr(crs.config, "crs_run_phase", None)
-            if crs_run_phase is not None:
-                for module in crs_run_phase.modules.values():
-                    inspect_additional_env(
-                        module.additional_env,
-                        source="run module",
-                    )
-
-            available = host_envs | additional_envs
-            missing = required_env_set - available
-            if missing:
-                env_list = ", ".join(sorted(missing))
-                errors.append(
-                    f"CRS '{crs.name}' requires environment variables "
-                    f"{env_list} but they were not provided. "
-                    f"Please set them in the host environment or provide them "
-                    "through additional_env."
-                )
+        errors, warnings = collect_required_env_issues(self.crs_list)
 
         for warning in warnings:
             log_warning(warning)
