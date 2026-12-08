@@ -22,6 +22,10 @@ DEFAULT_LITELLM_CONFIG_PATH = (
     Path(__file__).resolve().parents[1] / "defaults" / "litellm" / "default-models.yaml"
 )
 
+# Exported by the oss-crs-litellm entrypoint itself (run-crs-compose template),
+# so the host must not be asked for them or allowed to override them.
+LITELLM_CONTAINER_ENVS = frozenset({"LITELLM_MASTER_KEY", "DATABASE_URL"})
+
 # Canonical provider registry: maps provider name to the model prefix used in
 # litellm_params.model (e.g. "openai/gpt-4o") and the default env var for the
 # API key.  Used by override_litellm_proxy() and the gen-compose CLI.
@@ -195,20 +199,29 @@ class LLM:
         return self.mode != "disabled"
 
     def extract_envs(self) -> list[str]:
-        """Extract env var names referenced by internal LiteLLM config."""
+        """Extract env var names the host must provide to the internal LiteLLM config.
+
+        LiteLLM resolves ``os.environ/`` values anywhere in its config
+        (router_settings, general_settings, nested litellm_params, ...), so the
+        whole config is searched, not just ``model_list[].litellm_params``.
+        """
         env_vars: set[str] = set()
         pattern = re.compile(r"os\.environ/(\w+)")
 
-        model_list = self.config.get("model_list", [])
-        for model in model_list:
-            litellm_params = model.get("litellm_params", {})
-            for value in litellm_params.values():
-                if isinstance(value, str):
-                    match = pattern.search(value)
-                    if match:
-                        env_vars.add(match.group(1))
+        def collect(node: object) -> None:
+            if isinstance(node, dict):
+                for value in node.values():
+                    collect(value)
+            elif isinstance(node, list):
+                for item in node:
+                    collect(item)
+            elif isinstance(node, str):
+                match = pattern.search(node)
+                if match:
+                    env_vars.add(match.group(1))
 
-        return sorted(env_vars)
+        collect(self.config)
+        return sorted(env_vars - LITELLM_CONTAINER_ENVS)
 
     def get_crs_api_url(self) -> Optional[str]:
         if self.mode == "internal":

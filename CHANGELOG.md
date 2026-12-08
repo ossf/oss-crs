@@ -106,6 +106,11 @@ stricter subset of Keep a Changelog).
 ### Fixed
 - Auto-generated run and build ids now carry 6 random characters after the timestamp instead of 2 (e.g. `1739819274ab3kq9`), so runs started in the same second no longer have a 1-in-1296 chance of sharing a run directory and Docker Compose project name. Ids passed via `--run-id`/`--build-id` and existing run directories are unaffected.
 - Runner/builder OS mismatch for targets pinned to a newer base image. Fixes glibc symbol mismatch errors
+- `os.environ/` references in an internal LiteLLM config are now picked up wherever they
+  appear, not only directly under `model_list[].litellm_params`. Before, a reference in
+  `router_settings`, `general_settings`, `litellm_settings` or a nested param such as
+  `extra_headers` was neither checked before the run nor passed to the LiteLLM
+  container, so LiteLLM silently got no value for it.
 - Builder and runner sidecar APIs now reject path-like CRS, harness, and
   rebuild identifiers before using them to resolve artifact paths.
 - The local run path now passes a `Path` compose-file object consistently into
