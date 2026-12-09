@@ -18,17 +18,25 @@ RUN /opt/libCRS/install.sh --python  # importable Python library only
 
 ### Offline install (`oss-crs-deps`)
 
-`install.sh` needs network access (it downloads `uv` and installs `rsync`). For
-fully offline builds, use the `oss-crs-deps` image — a self-contained Nix
-closure of libCRS + rsync built during `oss-crs prepare` — instead:
+`install.sh` needs network access (it downloads `uv` and Python packages). For
+fully offline builds, use the `oss-crs-deps` image — built once during
+`oss-crs prepare` — instead:
+
+For the `libCRS` CLI (self-contained Nix closure):
 
 ```dockerfile
 COPY --from=oss-crs-deps /nix/store /nix/store
 COPY --from=oss-crs-deps /usr/local/bin/libCRS /usr/local/bin/libCRS
-COPY --from=oss-crs-deps /usr/local/bin/rsync  /usr/local/bin/rsync
 ```
 
-Note: libCRS is only available as a CLI tool, not as a python library.
+For the `libCRS` Python API (offline wheelhouse, compatible with any Python >= 3.10 interpreter):
+
+```dockerfile
+COPY --from=oss-crs-deps /wheelhouse /tmp/libcrs-wheelhouse
+RUN pip install --no-index --find-links=/tmp/libcrs-wheelhouse libcrs \
+ && rm -rf /tmp/libcrs-wheelhouse
+```
+
 See [Offline install via `oss-crs-deps`](../docs/design/libCRS.md) for details.
 
 ## Commands

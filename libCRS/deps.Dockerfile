@@ -19,6 +19,7 @@
 #
 # The image is never run (no shell/CMD); it exists purely as a COPY --from source.
 ARG NIX_BUILDER_IMAGE=nixos/nix:2.35.6
+ARG PYTHON_BUILDER_IMAGE=python:3.12-slim
 FROM ${NIX_BUILDER_IMAGE} AS build
 
 # The libCRS directory (containing flake.nix) is the build context.
@@ -34,5 +35,12 @@ RUN nix build /build#libcrs-runtime -o /out/runtime \
  && ln -s "$(readlink -f /out/runtime)/bin/libCRS" /rootfs/usr/local/bin/libCRS \
  && ln -s "$(readlink -f /out/runtime)/bin/rsync"  /rootfs/usr/local/bin/rsync
 
+# Build an offline wheelhouse of libCRS and its dependencies so Python CRS
+# containers can install the Python API into their own interpreter offline.
+FROM ${PYTHON_BUILDER_IMAGE} AS wheelhouse
+COPY . /build
+RUN pip wheel --no-binary charset-normalizer --wheel-dir=/wheelhouse /build
+
 FROM scratch
 COPY --from=build /rootfs/ /
+COPY --from=wheelhouse /wheelhouse /wheelhouse

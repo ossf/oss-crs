@@ -37,7 +37,6 @@ RUN /opt/libCRS/install.sh --python
 
 This installs:
 - [uv](https://github.com/astral-sh/uv) (Python package manager)
-- `rsync` (used for file operations)
 - The `libCRS` CLI tool, available at `/usr/local/bin/libCRS` (when `--cli` or `--all`)
 - The `libcrs` Python package into the system Python (when `--python` or `--all`)
 
@@ -45,25 +44,28 @@ This installs:
 
 - Python >= 3.10
 - `watchdog >= 6.0.0` (filesystem event monitoring for `register-submit-dir`)
-- `requests >= 2.28.0` (HTTP client for builder sidecar communication)
-- `rsync` (installed automatically by `install.sh`)
+- `requests >= 2.33.0` (HTTP client for builder sidecar communication)
 
 ### Offline install via `oss-crs-deps`
 
-`install.sh` downloads `uv` and installs `rsync`, so it needs network access at
+`install.sh` downloads `uv` and Python packages, so it needs network access at
 build time. For **fully offline builds**, use the `oss-crs-deps` image instead.
-It ships libCRS and rsync as a self-contained Nix closure, built once during
-`oss-crs prepare`, and is pulled into a container with three `COPY` lines:
+Built once during `oss-crs prepare`, it ships both a self-contained Nix closure
+for the `libCRS` CLI and a universal `/wheelhouse` for the Python API:
 
 ```dockerfile
+# CLI tool
 COPY --from=oss-crs-deps /nix/store /nix/store
 COPY --from=oss-crs-deps /usr/local/bin/libCRS /usr/local/bin/libCRS
-COPY --from=oss-crs-deps /usr/local/bin/rsync  /usr/local/bin/rsync
+
+# Python API (works with any Python >= 3.10 interpreter in the container)
+COPY --from=oss-crs-deps /wheelhouse /tmp/libcrs-wheelhouse
+RUN pip install --no-index --find-links=/tmp/libcrs-wheelhouse libcrs \
+ && rm -rf /tmp/libcrs-wheelhouse
 ```
 
 This coexists with `install.sh` — pick `install.sh` for normal networked builds
-and `oss-crs-deps` when the build must be offline. Note: libCRS is only available
-as a CLI tool, not as a python library.
+and `oss-crs-deps` when the build must be offline.
 
 ## Environment Variables
 
