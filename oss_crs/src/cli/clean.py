@@ -228,9 +228,15 @@ def handle_clean(args) -> bool:
     sub = getattr(args, "clean_subcommand", None)
     # Only need CRS repos for prepare-phase image discovery
     skip_crs_init = sub in ("build-target", "run")
-    crs_compose = CRSCompose.from_yaml_file(
-        args.compose_file, args.work_dir, skip_crs_init=skip_crs_init
-    )
+    from ..config.compose_merge import ComposeMergeError
+
+    try:
+        crs_compose = CRSCompose.from_yaml_file(
+            args.compose_file, args.work_dir, skip_crs_init=skip_crs_init
+        )
+    except ComposeMergeError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return False
 
     # Build target object if fuzz_proj_path was provided
     target = None
@@ -323,7 +329,8 @@ def add_clean_command(
         "--compose-file",
         type=Path,
         required=False,
-        help="Path to the CRS Compose file",
+        action="append",
+        help="Path to the CRS Compose file (repeat to add override files)",
     )
     clean.add_argument(
         "--work-dir",

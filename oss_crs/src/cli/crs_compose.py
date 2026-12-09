@@ -19,6 +19,8 @@ from .setup import add_setup_command, handle_setup
 from .export import handle_export
 from .import_cmd import handle_import
 from .list_harnesses import add_list_harnesses_command, handle_list_harnesses
+from .compose_config import add_config_command, handle_config
+from ..config.compose_merge import ComposeMergeError
 
 
 DEFAULT_WORK_DIR = (Path(__file__) / "../../../../.oss-crs-workdir").resolve()
@@ -28,12 +30,19 @@ DEPRECATED_FLAGS = {
 }
 
 
+COMPOSE_FILE_HELP = (
+    "Path to the CRS Compose file. Repeat to layer override files over it: "
+    "later files are deep-merged over earlier ones"
+)
+
+
 def add_common_arguments(parser):
     parser.add_argument(
         "--compose-file",
         type=Path,
         required=True,
-        help="Path to the CRS Compose file",
+        action="append",
+        help=COMPOSE_FILE_HELP,
     )
     parser.add_argument(
         "--work-dir",
@@ -886,6 +895,7 @@ def cli() -> bool | int:
     add_import_command(subparsers)
     add_gen_compose_command(subparsers)
     add_clean_command(subparsers, add_common_arguments, add_target_arguments)
+    add_config_command(subparsers, COMPOSE_FILE_HELP)
     add_setup_command(subparsers)
     add_web_ui_command(subparsers)
     add_list_harnesses_command(subparsers, DEFAULT_WORK_DIR)
@@ -910,6 +920,12 @@ def cli() -> bool | int:
     for key, value in vars(args).items():
         if isinstance(value, Path):
             setattr(args, key, value.expanduser().resolve())
+        elif (
+            isinstance(value, list)
+            and value
+            and all(isinstance(v, Path) for v in value)
+        ):
+            setattr(args, key, [v.expanduser().resolve() for v in value])
 
     if args.command == "list-harnesses":
         return handle_list_harnesses(args)
@@ -925,6 +941,9 @@ def cli() -> bool | int:
             print(f"Error: Failed to generate compose: {e}", file=sys.stderr)
             return False
 
+    if args.command == "config":
+        return handle_config(args)
+
     # Handle clean early - it manages its own CRSCompose initialization
     if args.command == "clean":
         return handle_clean(args)
@@ -936,13 +955,17 @@ def cli() -> bool | int:
 
     # Skip CRS repo init for commands that don't need it
     skip_crs_init = args.command in ("artifacts", "archive")
-    crs_compose = CRSCompose.from_yaml_file(
-        args.compose_file,
-        args.work_dir,
-        skip_crs_init=skip_crs_init,
-        offline=args.offline,
-        extra_ca_certs=args.extra_ca_certs,
-    )
+    try:
+        crs_compose = CRSCompose.from_yaml_file(
+            args.compose_file,
+            args.work_dir,
+            skip_crs_init=skip_crs_init,
+            offline=args.offline,
+            extra_ca_certs=args.extra_ca_certs,
+        )
+    except ComposeMergeError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return False
 
     if args.command == "prepare":
         if not crs_compose.prepare(publish=args.publish, no_pull=args.no_pull):

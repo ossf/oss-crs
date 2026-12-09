@@ -189,13 +189,17 @@ class CRSCompose:
     @classmethod
     def from_yaml_file(
         cls,
-        compose_file: Path,
+        compose_file: Path | Sequence[Path],
         work_dir: Path,
         skip_crs_init: bool = False,
         offline: bool = False,
         extra_ca_certs: Optional[Path] = None,
     ) -> "CRSCompose":
-        config = CRSComposeConfig.from_yaml_file(compose_file)
+        """Load a compose file, or a base file followed by override files."""
+        if isinstance(compose_file, (str, Path)):
+            config = CRSComposeConfig.from_yaml_file(compose_file)
+        else:
+            config = CRSComposeConfig.from_yaml_files(compose_file)
         return cls(
             config,
             work_dir,

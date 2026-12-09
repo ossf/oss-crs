@@ -331,6 +331,102 @@ local-path-crs:
 
 ---
 
+## Override Files
+
+`--compose-file` can be given more than once. The first file is the base; each
+later file is an **override** that is deep-merged over the result so far, in
+command-line order. This keeps a shared compose file in version control while
+machine- or developer-specific changes live in a small file next to it:
+
+```bash
+oss-crs run \
+  --compose-file compose.yaml \
+  --compose-file compose.local.yaml \
+  --fuzz-proj-path ... --target-harness ...
+```
+
+Every command that takes `--compose-file` accepts overrides (`prepare`,
+`build-target`, `run`, `artifacts`, `archive`, `export`, `clean`). Pass the
+same list to each phase so they agree on the configuration.
+
+### Merge rules
+
+| In the override file | Effect |
+|---|---|
+| a mapping, where the base also has a mapping | merged key by key, recursively |
+| a scalar or a list | replaces the earlier value |
+| a CRS entry's `source` | replaces the whole `source` block (its fields are mutually exclusive) |
+| `key: !reset` | removes `key`, e.g. a whole CRS entry or `llm_config` |
+| `key: !override <value>` | replaces a mapping instead of merging into it |
+| a key that is not in the base | added |
+
+Only the merged result is validated, so an override file may be partial. Relative
+paths keep their single-file meaning: they resolve against the current working
+directory, not the override file's directory.
+
+### Example
+
+```yaml
+# compose.yaml (shared)
+run_env: local
+docker_registry: local
+oss_crs_infra:
+  cpuset: "0-3"
+  memory: "16G"
+llm_config:
+  litellm:
+    mode: internal
+crs-libfuzzer:
+  cpuset: "4-7"
+  memory: "16G"
+my-crs:
+  cpuset: "8-15"
+  memory: "32G"
+  source:
+    url: https://github.com/example/my-crs.git
+    ref: main
+```
+
+```yaml
+# compose.local.yaml (personal, not committed)
+oss_crs_infra:
+  cpuset: "0-1"          # smaller laptop; memory stays 16G
+crs-libfuzzer: !reset    # drop this CRS
+my-crs:
+  cpuset: "2-3"
+  memory: "8G"
+  source:                # replaces url+ref
+    local_path: ../my-crs
+  additional_env:
+    MY_CRS_DEBUG: "1"    # added to any env the base sets
+llm_config:
+  litellm: !override     # switch modes without leftover internal settings
+    mode: external
+    external:
+      url_env: LITELLM_URL
+      key_env: LITELLM_KEY
+```
+
+### Inspecting the result
+
+`oss-crs config` merges and validates the files without cloning, building or
+starting anything, and prints the result:
+
+```bash
+oss-crs config --compose-file compose.yaml --compose-file compose.local.yaml
+oss-crs config ... --resolved      # validated form, registry sources filled in
+oss-crs config ... --format json
+oss-crs config ... --hash          # the work-directory key
+```
+
+The work directory is `<work-dir>/crs_compose/<hash>`. The hash ignores
+`cpuset`, `memory`, `llm_budget`, `additional_env`, `llm_config` and
+`extra_ca_certs`, so an override that only changes those reuses the base
+file's prepared images and builds. Changing a CRS's `source`, or adding or
+removing a CRS, gives a new hash, and therefore a new work directory.
+
+---
+
 ## Validation Rules
 
 The configuration is validated using Pydantic with the following rules:
