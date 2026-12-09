@@ -92,8 +92,9 @@ def init_crs_repo(
 class CRS:
     @classmethod
     def from_yaml_file(cls, crs_path: Path, work_dir: "WorkDir") -> "CRS":
-        config = CRSConfig.from_yaml_file(crs_path / CRS_YAML_PATH)
-        return cls(config.name, crs_path, work_dir, None, None)
+        resolved_path = crs_path.expanduser().resolve()
+        config = CRSConfig.from_yaml_file(resolved_path / CRS_YAML_PATH)
+        return cls(config.name, resolved_path, work_dir, None, None, config=config)
 
     @classmethod
     def from_crs_compose_entry(
@@ -140,13 +141,45 @@ class CRS:
         work_dir: WorkDir,
         resource: Optional[CRSEntry],
         crs_compose_env: Optional[CRSComposeEnv],
+        config: Optional[CRSConfig] = None,
     ):
         self.name = name
         self.crs_path = crs_path.expanduser().resolve()
-        self.config = CRSConfig.from_yaml_file(self.crs_path / CRS_YAML_PATH)
+        self.config = (
+            config
+            if config is not None
+            else CRSConfig.from_yaml_file(self.crs_path / CRS_YAML_PATH)
+        )
         self.work_dir = work_dir
         self.resource = resource
         self.crs_compose_env = crs_compose_env
+
+    def _load_bake_plan(
+        self, hcl_path: Path, env: dict, *, warn_on_error: bool = False
+    ) -> Optional[dict]:
+        """Run ``docker buildx bake --print`` and parse the JSON plan."""
+        result = subprocess.run(
+            ["docker", "buildx", "bake", "-f", str(hcl_path), "--print"],
+            capture_output=True,
+            text=True,
+            env=env,
+            cwd=self.crs_path,
+        )
+        if result.returncode != 0:
+            if warn_on_error:
+                log_warning(
+                    f"{self.name}: could not discover prepare-phase image tags "
+                    f"(bake --print exited {result.returncode})"
+                )
+            return None
+        try:
+            return json.loads(result.stdout)
+        except json.JSONDecodeError:
+            if warn_on_error:
+                log_warning(
+                    f"{self.name}: could not parse bake --print output as JSON"
+                )
+            return None
 
     def get_bake_image_tags(self) -> list[str]:
         """Return all image tags defined in the prepare-phase HCL bake plan.
@@ -168,23 +201,8 @@ class CRS:
             version=self.config.version,
             scope=f"{self.name}:prepare",
         ).effective_env
-        result = subprocess.run(
-            ["docker", "buildx", "bake", "-f", str(hcl_path), "--print"],
-            capture_output=True,
-            text=True,
-            env=env,
-            cwd=self.crs_path,
-        )
-        if result.returncode != 0:
-            log_warning(
-                f"{self.name}: could not discover prepare-phase image tags "
-                f"(bake --print exited {result.returncode})"
-            )
-            return []
-        try:
-            plan = json.loads(result.stdout)
-        except json.JSONDecodeError:
-            log_warning(f"{self.name}: could not parse bake --print output as JSON")
+        plan = self._load_bake_plan(hcl_path, env, warn_on_error=True)
+        if plan is None:
             return []
         tags: list[str] = []
         for target_name, target_conf in plan.get("target", {}).items():
@@ -203,44 +221,37 @@ class CRS:
 
         Returns a list of pulled images on success, or None if any pull fails.
         """
-        # Get the resolved build plan as JSON
-        result = subprocess.run(
-            ["docker", "buildx", "bake", "-f", str(hcl_path), "--print"],
-            capture_output=True,
-            text=True,
-            env=env,
-            cwd=self.crs_path,
-        )
-        if result.returncode != 0:
-            return None
-
-        try:
-            plan = json.loads(result.stdout)
-        except json.JSONDecodeError:
+        plan = self._load_bake_plan(hcl_path, env)
+        if plan is None:
             return None
 
         targets = plan.get("target", {})
         if not targets:
             return None
 
-        pulled: list[str] = []
+        # Pre-validate that every target with tags has a registry tag before
+        # pulling anything, avoiding wasted pulls when a later target falls back.
+        pull_plan: list[tuple[str, list[str]]] = []
         for target_name, target_conf in targets.items():
             tags = target_conf.get("tags", [])
             if not tags:
                 continue
 
-            # Find the first registry tag (contains a domain with a dot)
-            registry_tag = None
-            for tag in tags:
-                parts = tag.split("/")
-                if len(parts) >= 2 and "." in parts[0]:
-                    registry_tag = tag
-                    break
-
+            registry_tag = next(
+                (
+                    tag
+                    for tag in tags
+                    if len(parts := tag.split("/")) >= 2 and "." in parts[0]
+                ),
+                None,
+            )
             if registry_tag is None:
                 log_dim(f"No registry tag for target {target_name}, skipping pull")
                 return None
+            pull_plan.append((registry_tag, tags))
 
+        pulled: list[str] = []
+        for registry_tag, tags in pull_plan:
             # Pull from registry
             pull_result = subprocess.run(
                 ["docker", "pull", registry_tag],
@@ -525,28 +536,29 @@ class CRS:
                         )
                     ),
                 )
-        for module_name, module_config in run_image_modules:
+        if run_image_modules:
             target_repo_hash = target.get_docker_image_name().rsplit(":", 1)[-1]
-            image_tag = preserved_runner_image_name(
-                self.name, module_name, target_repo_hash
-            )
             build_args = {
                 "target_base_image": target_base_image,
                 "base_runner_image": target.base_runner_image,
             }
-            progress.add_task(
-                f"run image: {module_name}",
-                lambda p, mn=module_name, mc=module_config, tag=image_tag, args=build_args: (
-                    self.__build_run_image(
-                        module_name=mn,
-                        module_config=mc,
-                        image_tag=tag,
-                        progress=p,
-                        scope=f"{self.name}:build-target:{mn}",
-                        build_args=args,
-                    )
-                ),
-            )
+            for module_name, module_config in run_image_modules:
+                image_tag = preserved_runner_image_name(
+                    self.name, module_name, target_repo_hash
+                )
+                progress.add_task(
+                    f"run image: {module_name}",
+                    lambda p, mn=module_name, mc=module_config, tag=image_tag, args=build_args: (
+                        self.__build_run_image(
+                            module_name=mn,
+                            module_config=mc,
+                            image_tag=tag,
+                            progress=p,
+                            scope=f"{self.name}:build-target:{mn}",
+                            build_args=args,
+                        )
+                    ),
+                )
         return progress.run_added_tasks()
 
     def is_target_built(
@@ -568,8 +580,6 @@ class CRS:
                 output=f"Skipping target {target.name} for CRS {self.name} as it is not supported.",
             )
         builds = self.config.target_build_phase.builds
-        if not builds:
-            return TaskResult(success=True)
         build_out_dir = self.work_dir.get_build_output_dir(
             self.name, target, build_id, sanitizer
         )
@@ -588,22 +598,17 @@ class CRS:
     def __check_outputs(
         self, build_config, build_out_dir, progress=None
     ) -> "TaskResult":
-        output_paths = []
-        for output in build_config.outputs:
-            output_path = build_out_dir / output
-            output_paths.append(output_path)
+        output_paths = [build_out_dir / output for output in build_config.outputs]
 
-        def check_output(progress, output_path):
+        def check_output(progress, output_path: Path) -> TaskResult:
             if output_path.exists():
                 return TaskResult(success=True)
-            else:
-                skip_file = output_path.parent / f".{output_path.name}.skip"
-                if skip_file.exists():
+            skip_file = output_path.parent / f".{output_path.name}.skip"
+            if skip_file.exists():
+                if progress is not None:
                     progress.add_note(f"Output is skipped as {skip_file.name} exists.")
-                    return TaskResult(
-                        success=True,
-                    )
-                return TaskResult(success=False)
+                return TaskResult(success=True)
+            return TaskResult(success=False)
 
         if progress:
             for output_path in output_paths:
@@ -611,9 +616,8 @@ class CRS:
                     f"{output_path}", lambda p, o=output_path: check_output(p, o)
                 )
             return progress.run_added_tasks()
-        else:
-            all_exist = all(p.exists() for p in output_paths)
-            return TaskResult(success=all_exist)
+        all_exist = all(check_output(None, p).success for p in output_paths)
+        return TaskResult(success=all_exist)
 
     def __build_target_one(
         self,
@@ -637,6 +641,7 @@ class CRS:
         input_cache_suffix = f".{input_hash}" if input_hash else ""
         build_cache_path = build_out_dir / f".{build_name}{input_cache_suffix}.cache"
         docker_compose_output = ""
+        cache_hit = False
 
         def prepare_docker_compose_file(
             progress, project_name: str, tmp_docker_compose: TmpDockerCompose
@@ -673,7 +678,7 @@ class CRS:
         def run_docker_compose(
             progress, project_name: str, tmp_docker_compose
         ) -> "TaskResult":
-            nonlocal docker_compose_output
+            nonlocal docker_compose_output, cache_hit
             image_hash = get_image_content_hash(
                 f"{project_name}-target_builder", progress
             )
@@ -689,6 +694,7 @@ class CRS:
                         progress.add_note(
                             "Build cache is up-to-date. Skipping target build."
                         )
+                        cache_hit = True
                         return TaskResult(success=True)
                     progress.add_note(
                         "Build cache hit but outputs missing. Rebuilding."
@@ -699,9 +705,9 @@ class CRS:
 
             if ret.success:
                 docker_compose_output = ret.output
+                build_cache_path.write_text(image_hash)
             else:
                 docker_compose_output = ret.error
-            build_cache_path.write_text(image_hash)
             return ret
 
         with TmpDockerCompose(progress, "crs") as tmp_docker_compose:
@@ -725,7 +731,11 @@ class CRS:
             )
             progress.add_task(
                 "Check outputs",
-                lambda p: self.__check_outputs(build_config, build_out_dir, p),
+                lambda p: (
+                    TaskResult(success=True)
+                    if cache_hit
+                    else self.__check_outputs(build_config, build_out_dir, p)
+                ),
             )
 
             def tag_builder_image(p) -> TaskResult:
