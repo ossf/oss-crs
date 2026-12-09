@@ -10,10 +10,12 @@ Provides public functions:
 """
 
 import hashlib
+import json
 import os
 import re
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 
 import docker
@@ -309,18 +311,35 @@ def _run_ephemeral(
                 pass
 
 
-def _builder_env(prefix: str, builder_name: str) -> "str | None":
-    """Look up a per-builder env var, e.g. BUILD_CONTEXT_DEFAULT_BUILD.
+def _builder_env(prefix: str, builder_name: str, crs_name: str = "") -> "str | None":
+    """Look up a per-builder env var, preferring CRS-scoped CRS_BUILDERS JSON."""
+    raw_builders = os.environ.get("CRS_BUILDERS", "")
+    if raw_builders and crs_name:
+        try:
+            builders = json.loads(raw_builders)
+        except json.JSONDecodeError:
+            builders = {}
+        entry = (builders.get(crs_name) or {}).get(builder_name)
+        if isinstance(entry, dict):
+            field_map = {
+                "BASE_IMAGE": "image",
+                "BUILD_CONTEXT": "context",
+                "BUILDER_DOCKERFILE": "dockerfile",
+                "CRS_VERSION": "version",
+            }
+            field = field_map.get(prefix)
+            if field and entry.get(field) is not None:
+                return str(entry[field])
 
-    Mirrors the BASE_IMAGE_{NAME} convention used by _resolve_builder_name in
-    server.py: the builder name is upper-cased and '-' replaced with '_'.
-    """
     key = f"{prefix}_{builder_name.upper().replace('-', '_')}"
     return os.environ.get(key)
 
 
 def _build_patched_crs_builder_image(
-    builder_name: str, target_base_image: str, job_prefix: str
+    builder_name: str,
+    target_base_image: str,
+    job_prefix: str,
+    crs_name: str = "",
 ) -> "str | None":
     """Rebuild the CRS builder image on top of a (patched) project image.
 
@@ -330,16 +349,17 @@ def _build_patched_crs_builder_image(
     image, so callers receive a builder image that incorporates the fuzz-proj diff.
 
     Requires the compose template to mount the build context + libCRS into the
-    sidecar and to export BUILD_CONTEXT_{NAME}/BUILDER_DOCKERFILE_{NAME}/
-    CRS_VERSION_{NAME}/LIBCRS_PATH. Returns the new builder image tag, or None when
-    the wiring is absent (caller then falls back to the project image).
+    sidecar and to export CRS_BUILDERS (or BUILD_CONTEXT_{NAME}/
+    BUILDER_DOCKERFILE_{NAME}/CRS_VERSION_{NAME}) and LIBCRS_PATH. Returns the
+    new builder image tag, or None when the wiring is absent (caller then falls
+    back to the project image).
     """
     if not builder_name:
         # No builder context (e.g. the test path builds against the project image).
         return None
 
-    build_context = _builder_env("BUILD_CONTEXT", builder_name)
-    dockerfile = _builder_env("BUILDER_DOCKERFILE", builder_name)
+    build_context = _builder_env("BUILD_CONTEXT", builder_name, crs_name)
+    dockerfile = _builder_env("BUILDER_DOCKERFILE", builder_name, crs_name)
     libcrs_path = os.environ.get("LIBCRS_PATH")
     if not (build_context and dockerfile and libcrs_path):
         print(
@@ -350,8 +370,9 @@ def _build_patched_crs_builder_image(
         )
         return None
 
-    crs_version = _builder_env("CRS_VERSION", builder_name) or ""
-    builder_tag = f"oss-crs-builder-patched:{builder_name}-{job_prefix}"
+    crs_version = _builder_env("CRS_VERSION", builder_name, crs_name) or ""
+    tag_prefix = f"{crs_name}-" if crs_name else ""
+    builder_tag = f"oss-crs-builder-patched:{tag_prefix}{builder_name}-{job_prefix}"
 
     # docker-py's images.build() cannot supply BuildKit additional contexts
     # (--build-context libcrs=...), which the builder Dockerfile relies on, so we
@@ -386,6 +407,7 @@ def _build_patched_crs_builder_image(
 def _build_patched_fuzz_proj_image(
     fuzz_proj_patch_bytes: bytes,
     builder_name: str = "",
+    crs_name: str = "",
 ) -> str:
     """Apply the fuzz-proj patch, rebuild the project image, then the CRS builder image.
 
@@ -397,15 +419,14 @@ def _build_patched_fuzz_proj_image(
     """
     job_prefix = hashlib.sha256(fuzz_proj_patch_bytes).hexdigest()[:12]
     fuzz_proj_src = os.environ.get("OSS_CRS_FUZZ_PROJ", "/OSS_CRS_FUZZ_PROJ")
-    tmp_dir = Path(f"/tmp/oss-crs-fuzz-proj-patch-{job_prefix}")
 
-    if tmp_dir.exists():
-        shutil.rmtree(tmp_dir)
-    shutil.copytree(fuzz_proj_src, tmp_dir)
+    with tempfile.TemporaryDirectory(
+        prefix=f"oss-crs-fuzz-proj-patch-{job_prefix}-"
+    ) as td:
+        tmp_dir = Path(td) / "proj"
+        shutil.copytree(fuzz_proj_src, tmp_dir)
 
-    # Write patch outside the copied tree to avoid polluting it.
-    patch_file = Path(f"/tmp/oss-crs-fuzz-proj-patch-{job_prefix}.diff")
-    try:
+        patch_file = Path(td) / "patch.diff"
         patch_file.write_bytes(fuzz_proj_patch_bytes)
         subprocess.run(
             ["git", "apply", str(patch_file)],
@@ -413,17 +434,14 @@ def _build_patched_fuzz_proj_image(
             check=True,
             capture_output=True,
         )
-    finally:
-        if patch_file.exists():
-            patch_file.unlink()
 
-    proj_image_tag = f"oss-crs-fuzz-proj-patched:{job_prefix}"
-    client = docker.from_env()
-    # build() sends the context as a tar to the daemon — no host-path issues.
-    client.images.build(path=str(tmp_dir), tag=proj_image_tag, rm=True)
+        proj_image_tag = f"oss-crs-fuzz-proj-patched:{job_prefix}"
+        client = docker.from_env()
+        # build() sends the context as a tar to the daemon — no host-path issues.
+        client.images.build(path=str(tmp_dir), tag=proj_image_tag, rm=True)
 
     builder_tag = _build_patched_crs_builder_image(
-        builder_name, proj_image_tag, job_prefix
+        builder_name, proj_image_tag, job_prefix, crs_name=crs_name
     )
     return builder_tag or proj_image_tag
 
@@ -448,7 +466,9 @@ def run_ephemeral_build(
     client = docker.from_env()
 
     if fuzz_proj_patch_bytes:
-        image = _build_patched_fuzz_proj_image(fuzz_proj_patch_bytes, builder_name)
+        image = _build_patched_fuzz_proj_image(
+            fuzz_proj_patch_bytes, builder_name, crs_name=crs_name
+        )
     else:
         image = get_build_image(client, base_image, builder_name, crs_name)
 

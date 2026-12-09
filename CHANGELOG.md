@@ -114,6 +114,10 @@ stricter subset of Keep a Changelog).
 - The builder sidecar now records `apply-patch-build` and `apply-patch-test`
   metrics again, so run `meta.json` reports non-zero `patch_builds` and
   `patch_tests` counts.
+- `builder-sidecar` now scopes build/test job IDs, builder image tags,
+  `CRS_BUILDERS` / `CRS_RESOURCES` resolution, and in-memory `rebuild_id`
+  allocation per CRS so concurrent multi-CRS ensembles do not collide, share
+  cached rebuilds across CRSs, or leave temp patch directories behind.
 
 ### Security
 - CRS entry names are now validated at config load time before being used in

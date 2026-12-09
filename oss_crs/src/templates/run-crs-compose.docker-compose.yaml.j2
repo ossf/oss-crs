@@ -313,6 +313,10 @@ services:
       - REBUILD_OUT_DIR=/rebuild_out
       - HOST_REBUILD_OUT_DIR={{ rebuild_out_dir }}
       - SIDECAR_LOG_DIR=/sidecar-logs
+      - 'CRS_RESOURCES={{ crs_resources | tojson }}'
+{%- if crs_builders %}
+      - 'CRS_BUILDERS={{ crs_builders | tojson }}'
+{%- endif %}
 {%- for crs in crs_list %}
 {%- if crs.config.target_build_phase and crs.config.target_build_phase.builds %}
 {%- for build_config in crs.config.target_build_phase.builds %}
