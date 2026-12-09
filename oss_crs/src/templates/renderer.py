@@ -543,6 +543,24 @@ def render_run_crs_compose_docker_compose(
             for crs in crs_compose.crs_list
             if crs.resource
         },
+        "crs_builders": {
+            crs.name: {
+                build_config.name: {
+                    "image": preserved_builder_image_name(
+                        crs.name, build_config.name, build_id
+                    ),
+                    "context": str(crs.crs_path),
+                    "dockerfile": _resolve_module_dockerfile(
+                        crs.crs_path, build_config.dockerfile
+                    ),
+                    "version": str(getattr(crs.config, "version", "")),
+                }
+                for build_config in crs.config.target_build_phase.builds
+            }
+            for crs in crs_compose.crs_list
+            if getattr(crs.config, "target_build_phase", None)
+            and crs.config.target_build_phase.builds
+        },
     }
 
     llm_context = prepare_llm_context(tmp_docker_compose, crs_compose)

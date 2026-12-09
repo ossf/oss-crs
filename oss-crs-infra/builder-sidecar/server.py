@@ -30,6 +30,7 @@ import hashlib
 import json
 import os
 import re
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -64,6 +65,9 @@ class JobResponse(BaseModel):
 
 
 job_results: dict[str, dict] = {}
+_jobs_lock = threading.Lock()
+_rebuild_id_lock = threading.Lock()
+_allocated_rebuild_ids: dict[tuple[str, str], int] = {}
 _executor = ThreadPoolExecutor(
     max_workers=int(os.environ.get("MAX_PARALLEL_JOBS", "4"))
 )
@@ -151,13 +155,16 @@ def _log_api_call(crs_name: str, entry: dict) -> None:
 
 
 def _make_job_id(
-    patch_content: bytes, builder_name: str = "", fuzz_proj_patch_content: bytes = b""
+    patch_content: bytes,
+    builder_name: str = "",
+    fuzz_proj_patch_content: bytes = b"",
+    crs_name: str = "",
 ) -> str:
-    """Deterministic job ID: SHA256 of PROJECT_NAME:SANITIZER:builder_name:patch_content[:fuzz_proj], 12-char hex."""
+    """Deterministic job ID scoped by project, sanitizer, CRS, builder, and patch."""
     project = os.environ.get("PROJECT_NAME", "unknown")
     sanitizer = os.environ.get("SANITIZER", "unknown")
     hasher = hashlib.sha256()
-    hasher.update(f"{project}:{sanitizer}:{builder_name}:".encode())
+    hasher.update(f"{project}:{sanitizer}:{crs_name}:{builder_name}:".encode())
     hasher.update(patch_content)
     if fuzz_proj_patch_content:
         hasher.update(b":fuzz-proj:")
@@ -169,6 +176,50 @@ def _validate_path_component(value: str, field_name: str) -> None:
     """Reject path separators and traversal components from API path fields."""
     if not _SAFE_PATH_COMPONENT_RE.fullmatch(value) or value == "." or value == "..":
         raise HTTPException(status_code=400, detail=f"Invalid {field_name}")
+
+
+def _validate_rebuild_id(value: int | None) -> None:
+    if value is not None and value <= 0:
+        raise HTTPException(status_code=400, detail="Invalid rebuild_id")
+
+
+def _resolve_crs_resources(
+    crs_name: str, cpuset: str, mem_limit: str
+) -> tuple[str, str]:
+    """Use framework-configured CRS resource limits when CRS_RESOURCES is set."""
+    raw = os.environ.get("CRS_RESOURCES", "")
+    if not raw:
+        return cpuset, mem_limit
+    try:
+        resources = json.loads(raw)
+    except json.JSONDecodeError:
+        return cpuset, mem_limit
+    if not isinstance(resources, dict) or not resources:
+        return cpuset, mem_limit
+    entry = resources.get(crs_name)
+    if not isinstance(entry, dict):
+        raise HTTPException(status_code=400, detail=f"Unknown crs_name: {crs_name}")
+    return str(entry.get("cpuset", cpuset) or ""), str(
+        entry.get("memory", mem_limit) or ""
+    )
+
+
+def _reserve_rebuild_id(
+    rebuild_out_dir: Path, crs_name: str, requested_rid: int | None
+) -> int:
+    """Atomically reserve a rebuild_id per CRS before queuing a background job."""
+    key = (str(rebuild_out_dir), crs_name)
+    with _rebuild_id_lock:
+        if requested_rid is not None:
+            _allocated_rebuild_ids[key] = max(
+                _allocated_rebuild_ids.get(key, 0), requested_rid
+            )
+            return requested_rid
+        disk_next = next_rebuild_id(rebuild_out_dir, crs_name)
+        mem_next = _allocated_rebuild_ids.get(key, 0) + 1
+        rid = max(disk_next, mem_next)
+        _allocated_rebuild_ids[key] = rid
+        return rid
 
 
 def _cached_response_for_rebuild_id(
@@ -223,6 +274,8 @@ async def submit_build(
     At least one of patch (target-source diff) or fuzz_proj_patch must be supplied.
     """
     _validate_path_component(crs_name, "crs_name")
+    _validate_rebuild_id(rebuild_id)
+    cpuset, mem_limit = _resolve_crs_resources(crs_name, cpuset, mem_limit)
     patch_content = await patch.read() if patch else b""
     fuzz_proj_patch_content = await fuzz_proj_patch.read() if fuzz_proj_patch else b""
     if not patch_content and not fuzz_proj_patch_content:
@@ -233,41 +286,44 @@ async def submit_build(
             },
         )
 
-    job_id = _make_job_id(patch_content, builder_name, fuzz_proj_patch_content)
-
-    if job_id in job_results:
-        existing = job_results[job_id]
-        if existing["status"] in ("queued", "running"):
-            return JobResponse(id=job_id, status=existing["status"])
-        if existing["status"] == "done":
-            result = existing.get("result")
-            if result is not None and result.get("exit_code") == 0:
-                return _cached_response_for_rebuild_id(existing, crs_name, rebuild_id)
-
-    # Resolve rebuild_id if not provided
-    if rebuild_id is None:
-        rebuild_out_dir = Path(os.environ.get("REBUILD_OUT_DIR", "/rebuild_out"))
-        rebuild_id = next_rebuild_id(rebuild_out_dir, crs_name)
-
-    job_results[job_id] = {"id": job_id, "status": "queued"}
-    _executor.submit(
-        _run_job,
-        "build",
-        job_id,
-        patch_content=patch_content,
-        fuzz_proj_patch_content=fuzz_proj_patch_content,
-        crs_name=crs_name,
-        builder_name=builder_name,
-        rebuild_id=rebuild_id,
-        cpuset=cpuset,
-        mem_limit=mem_limit,
+    job_id = _make_job_id(
+        patch_content, builder_name, fuzz_proj_patch_content, crs_name=crs_name
     )
+
+    rebuild_out_dir = Path(os.environ.get("REBUILD_OUT_DIR", "/rebuild_out"))
+    with _jobs_lock:
+        if job_id in job_results:
+            existing = job_results[job_id]
+            if existing["status"] in ("queued", "running"):
+                return JobResponse(id=job_id, status=existing["status"])
+            if existing["status"] == "done":
+                result = existing.get("result")
+                if result is not None and result.get("exit_code") == 0:
+                    return _cached_response_for_rebuild_id(
+                        existing, crs_name, rebuild_id
+                    )
+
+        rebuild_id = _reserve_rebuild_id(rebuild_out_dir, crs_name, rebuild_id)
+        job_results[job_id] = {"id": job_id, "status": "queued"}
+        _executor.submit(
+            _run_job,
+            "build",
+            job_id,
+            patch_content=patch_content,
+            fuzz_proj_patch_content=fuzz_proj_patch_content,
+            crs_name=crs_name,
+            builder_name=builder_name,
+            rebuild_id=rebuild_id,
+            cpuset=cpuset,
+            mem_limit=mem_limit,
+        )
     return JobResponse(id=job_id, status="queued")
 
 
 @app.get("/status/{job_id}")
 def get_job_status(job_id: str):
-    result = job_results.get(job_id)
+    with _jobs_lock:
+        result = job_results.get(job_id)
     if result is None:
         return JSONResponse(
             status_code=404, content={"error": "Job not found", "id": job_id}
@@ -277,7 +333,8 @@ def get_job_status(job_id: str):
 
 @app.get("/builds")
 def list_builds():
-    return {"builds": list(job_results.keys())}
+    with _jobs_lock:
+        return {"builds": list(job_results.keys())}
 
 
 @app.post("/test")
@@ -294,6 +351,8 @@ async def run_test(
     At least one of patch (target-source diff) or fuzz_proj_patch must be supplied.
     """
     _validate_path_component(crs_name, "crs_name")
+    _validate_rebuild_id(rebuild_id)
+    cpuset, mem_limit = _resolve_crs_resources(crs_name, cpuset, mem_limit)
     patch_content = await patch.read() if patch else b""
     fuzz_proj_patch_content = await fuzz_proj_patch.read() if fuzz_proj_patch else b""
     if not patch_content and not fuzz_proj_patch_content:
@@ -305,34 +364,37 @@ async def run_test(
         )
 
     job_id = "test:" + _make_job_id(
-        patch_content, fuzz_proj_patch_content=fuzz_proj_patch_content
-    )
-
-    if job_id in job_results:
-        existing = job_results[job_id]
-        if existing["status"] in ("queued", "running"):
-            return JobResponse(id=job_id, status=existing["status"])
-        if existing["status"] == "done":
-            result = existing.get("result")
-            if result is not None and result.get("exit_code") == 0:
-                return _cached_response_for_rebuild_id(existing, crs_name, rebuild_id)
-
-    if rebuild_id is None:
-        rebuild_out_dir = Path(os.environ.get("REBUILD_OUT_DIR", "/rebuild_out"))
-        rebuild_id = next_rebuild_id(rebuild_out_dir, crs_name)
-
-    job_results[job_id] = {"id": job_id, "status": "queued"}
-    _executor.submit(
-        _run_job,
-        "test",
-        job_id,
-        patch_content=patch_content,
+        patch_content,
         fuzz_proj_patch_content=fuzz_proj_patch_content,
         crs_name=crs_name,
-        rebuild_id=rebuild_id,
-        cpuset=cpuset,
-        mem_limit=mem_limit,
     )
+
+    rebuild_out_dir = Path(os.environ.get("REBUILD_OUT_DIR", "/rebuild_out"))
+    with _jobs_lock:
+        if job_id in job_results:
+            existing = job_results[job_id]
+            if existing["status"] in ("queued", "running"):
+                return JobResponse(id=job_id, status=existing["status"])
+            if existing["status"] == "done":
+                result = existing.get("result")
+                if result is not None and result.get("exit_code") == 0:
+                    return _cached_response_for_rebuild_id(
+                        existing, crs_name, rebuild_id
+                    )
+
+        rebuild_id = _reserve_rebuild_id(rebuild_out_dir, crs_name, rebuild_id)
+        job_results[job_id] = {"id": job_id, "status": "queued"}
+        _executor.submit(
+            _run_job,
+            "test",
+            job_id,
+            patch_content=patch_content,
+            fuzz_proj_patch_content=fuzz_proj_patch_content,
+            crs_name=crs_name,
+            rebuild_id=rebuild_id,
+            cpuset=cpuset,
+            mem_limit=mem_limit,
+        )
     return JobResponse(id=job_id, status="queued")
 
 
@@ -341,13 +403,40 @@ async def run_test(
 # ---------------------------------------------------------------------------
 
 
-def _resolve_builder_name(builder_name: str) -> tuple[str, str]:
+def _resolve_builder_name(builder_name: str, crs_name: str = "") -> tuple[str, str]:
     """Resolve builder_name to (builder_name, base_image).
 
-    If builder_name is provided, looks up BASE_IMAGE_{NAME}.
-    If empty, auto-detects from available BASE_IMAGE_* env vars (uses first if only one).
-    Falls back to BASE_IMAGE env var.
+    Prefers CRS-scoped entries from CRS_BUILDERS JSON when available, falling
+    back to legacy BASE_IMAGE_{NAME} and BASE_IMAGE env vars.
     """
+    raw_builders = os.environ.get("CRS_BUILDERS", "")
+    if raw_builders and crs_name:
+        try:
+            all_builders = json.loads(raw_builders)
+        except json.JSONDecodeError:
+            all_builders = {}
+        if isinstance(all_builders, dict) and crs_name in all_builders:
+            crs_builders = all_builders[crs_name] or {}
+            if builder_name:
+                entry = crs_builders.get(builder_name)
+                if isinstance(entry, dict) and entry.get("image"):
+                    return builder_name, str(entry["image"])
+                avail = ", ".join(crs_builders.keys()) if crs_builders else "(none)"
+                raise ValueError(
+                    f"Cannot resolve builder '{builder_name}' for CRS '{crs_name}'. "
+                    f"Available builders: {avail}."
+                )
+            if len(crs_builders) == 1:
+                name, entry = next(iter(crs_builders.items()))
+                if isinstance(entry, dict) and entry.get("image"):
+                    return name, str(entry["image"])
+            if len(crs_builders) > 1:
+                avail = ", ".join(crs_builders.keys())
+                raise ValueError(
+                    f"Multiple builders configured for CRS '{crs_name}' ({avail}); "
+                    "pass --builder-name explicitly."
+                )
+
     if builder_name:
         env_key = f"BASE_IMAGE_{builder_name.upper().replace('-', '_')}"
         base_image = os.environ.get(env_key)
@@ -387,7 +476,7 @@ def _handle_build(
     cpuset: str,
     mem_limit: str,
 ) -> dict:
-    builder_name, base_image = _resolve_builder_name(builder_name)
+    builder_name, base_image = _resolve_builder_name(builder_name, crs_name=crs_name)
     rebuild_out_dir = Path(os.environ["REBUILD_OUT_DIR"])
     timeout = int(os.environ.get("BUILD_TIMEOUT", "1800"))
 
@@ -434,7 +523,8 @@ def _handle_test(
 
 def _run_job(action: str, job_id: str, **kwargs):
     """Execute a job in the thread pool."""
-    job_results[job_id]["status"] = "running"
+    with _jobs_lock:
+        job_results[job_id]["status"] = "running"
     # Handler args arrive by keyword, so crs_name can't be misindexed.
     crs_name = kwargs.get("crs_name", "unknown")
     ts_start = time.time()
@@ -447,21 +537,24 @@ def _run_job(action: str, job_id: str, **kwargs):
             result = _handle_test(job_id, **kwargs)
         else:
             result = {"error": f"Unknown action: {action}"}
+            with _jobs_lock:
+                job_results[job_id] = {
+                    "id": job_id,
+                    "status": "done",
+                    "error": f"Unknown action: {action}",
+                }
+            return
+        with _jobs_lock:
+            job_results[job_id] = {"id": job_id, "status": "done", "result": result}
+    except Exception as e:
+        result = {"error": str(e)}
+        with _jobs_lock:
             job_results[job_id] = {
                 "id": job_id,
                 "status": "done",
-                "error": f"Unknown action: {action}",
+                "result": None,
+                "error": str(e),
             }
-            return
-        job_results[job_id] = {"id": job_id, "status": "done", "result": result}
-    except Exception as e:
-        result = {"error": str(e)}
-        job_results[job_id] = {
-            "id": job_id,
-            "status": "done",
-            "result": None,
-            "error": str(e),
-        }
     finally:
         event = _ACTION_TO_EVENT.get(action)
         if event is not None:
