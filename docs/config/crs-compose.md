@@ -13,6 +13,25 @@ The configuration file is written in YAML format and consists of the following s
 5. `extra_ca_certs` - Additional trusted CA certificates (optional)
 6. CRS entries - One or more named CRS configurations
 
+For autocompletion and inline errors in YAML-aware editors, point the file at
+the published JSON Schema with a first line of:
+
+```yaml
+# yaml-language-server: $schema=https://raw.githubusercontent.com/ossf/oss-crs/main/schemas/compose.schema.json
+```
+
+or map it in VS Code's `settings.json`:
+
+```json
+"yaml.schemas": {
+  "https://raw.githubusercontent.com/ossf/oss-crs/main/schemas/compose.schema.json": ["**/compose*.yaml"],
+  "https://raw.githubusercontent.com/ossf/oss-crs/main/schemas/crs.schema.json": ["**/oss-crs/crs.yaml"]
+}
+```
+
+The schema follows the validation rules below, and also flags unknown keys
+(typos) that OSS-CRS itself ignores. `uv run oss-crs schema compose` prints it.
+
 ## Schema Overview
 
 ```yaml

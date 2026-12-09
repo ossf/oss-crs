@@ -1,0 +1,414 @@
+{
+  "$defs": {
+    "CRSEntry": {
+      "additionalProperties": false,
+      "description": "Configuration for a single CRS entry.\n\nWhen 'source' is omitted, it will be resolved from the registry\nduring CRSComposeConfig.from_dict() using the CRS entry name.",
+      "properties": {
+        "additional_env": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "description": "Extra environment variables for this CRS's containers",
+              "propertyNames": {
+                "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "cpuset": {
+          "description": "CPUs to pin to, e.g. '0-3' or '0,2,4-7'",
+          "pattern": "^\\s*\\d+(-\\d+)?(,\\d+(-\\d+)?)*\\s*$",
+          "type": "string"
+        },
+        "llm_budget": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "mcp_servers": {
+          "anyOf": [
+            {
+              "items": {
+                "pattern": "^[A-Za-z0-9_]+$",
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "MCP servers (registry/mcp/<name>.yaml) exposed through the LiteLLM gateway; requires llm_config.litellm.mode: internal"
+        },
+        "memory": {
+          "description": "Memory limit, e.g. '8G', '512M' or '16GB'",
+          "pattern": "^\\s*\\d+(\\.\\d+)?\\s*([bB]|[kKmMgGtT][bB]?)\\s*$",
+          "type": "string"
+        },
+        "source": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CRSSource"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "cpuset",
+        "memory"
+      ],
+      "type": "object"
+    },
+    "CRSSource": {
+      "additionalProperties": false,
+      "description": "Source configuration for a CRS entry.",
+      "oneOf": [
+        {
+          "not": {
+            "required": [
+              "local_path"
+            ]
+          },
+          "properties": {
+            "ref": {
+              "type": "string"
+            },
+            "url": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "url",
+            "ref"
+          ]
+        },
+        {
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "url"
+                ]
+              },
+              {
+                "required": [
+                  "ref"
+                ]
+              }
+            ]
+          },
+          "properties": {
+            "local_path": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "local_path"
+          ]
+        }
+      ],
+      "properties": {
+        "local_path": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "ref": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "type": "object"
+    },
+    "ExternalConfig": {
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "oneOf": [
+            {
+              "required": [
+                "url"
+              ]
+            },
+            {
+              "required": [
+                "url_env"
+              ]
+            }
+          ]
+        },
+        {
+          "oneOf": [
+            {
+              "required": [
+                "key"
+              ]
+            },
+            {
+              "required": [
+                "key_env"
+              ]
+            }
+          ]
+        }
+      ],
+      "properties": {
+        "key": {
+          "type": "string"
+        },
+        "key_env": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        },
+        "url_env": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "InternalConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "config_path": {
+          "description": "LiteLLM config file; defaults to the bundled config",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "LLMConfig": {
+      "additionalProperties": false,
+      "description": "Configuration for LLMs used in CRS.",
+      "properties": {
+        "litellm": {
+          "$ref": "#/$defs/LiteLLMConfig"
+        }
+      },
+      "required": [
+        "litellm"
+      ],
+      "type": "object"
+    },
+    "LiteLLMConfig": {
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "mode": {
+                "const": "internal"
+              }
+            }
+          },
+          "then": {
+            "not": {
+              "required": [
+                "external"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "mode": {
+                "const": "external"
+              }
+            }
+          },
+          "then": {
+            "not": {
+              "required": [
+                "internal"
+              ]
+            },
+            "required": [
+              "external"
+            ]
+          }
+        }
+      ],
+      "properties": {
+        "external": {
+          "$ref": "#/$defs/ExternalConfig"
+        },
+        "internal": {
+          "$ref": "#/$defs/InternalConfig"
+        },
+        "mode": {
+          "$ref": "#/$defs/Mode"
+        },
+        "model_check": {
+          "default": true,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "mode"
+      ],
+      "type": "object"
+    },
+    "Mode": {
+      "enum": [
+        "internal",
+        "external"
+      ],
+      "type": "string"
+    },
+    "ResourceConfig": {
+      "additionalProperties": false,
+      "description": "Base resource configuration with cpuset and memory.",
+      "properties": {
+        "cpuset": {
+          "description": "CPUs to pin to, e.g. '0-3' or '0,2,4-7'",
+          "pattern": "^\\s*\\d+(-\\d+)?(,\\d+(-\\d+)?)*\\s*$",
+          "type": "string"
+        },
+        "llm_budget": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "memory": {
+          "description": "Memory limit, e.g. '8G', '512M' or '16GB'",
+          "pattern": "^\\s*\\d+(\\.\\d+)?\\s*([bB]|[kKmMgGtT][bB]?)\\s*$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "cpuset",
+        "memory"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "https://raw.githubusercontent.com/ossf/oss-crs/main/schemas/compose.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": {
+    "$ref": "#/$defs/CRSEntry",
+    "description": "A CRS entry. 'source' may be omitted for CRSs in registry/."
+  },
+  "description": "Top-level settings plus one entry per CRS, keyed by the CRS name. See docs/config/crs-compose.md.",
+  "properties": {
+    "docker_registry": {
+      "type": "string"
+    },
+    "extra_ca_certs": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "PEM bundle of extra trusted CAs for LLM endpoints; supports ~ and ${VAR}"
+    },
+    "llm_config": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/LLMConfig"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Deprecated form of llm_config",
+          "properties": {
+            "litellm_config": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "litellm_config"
+          ],
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "oss_crs_infra": {
+      "$ref": "#/$defs/ResourceConfig",
+      "description": "CPUs and memory for the OSS-CRS infrastructure services"
+    },
+    "run_env": {
+      "enum": [
+        "local",
+        "azure"
+      ]
+    }
+  },
+  "propertyNames": {
+    "anyOf": [
+      {
+        "enum": [
+          "run_env",
+          "docker_registry",
+          "oss_crs_infra",
+          "llm_config",
+          "extra_ca_certs"
+        ]
+      },
+      {
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$"
+      }
+    ]
+  },
+  "required": [
+    "run_env",
+    "docker_registry",
+    "oss_crs_infra"
+  ],
+  "title": "OSS-CRS compose file",
+  "type": "object"
+}

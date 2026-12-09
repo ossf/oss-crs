@@ -1,0 +1,345 @@
+{
+  "$defs": {
+    "BuildConfig": {
+      "additionalProperties": false,
+      "description": "Configuration for a single build step.\n\nThe dockerfile field is always required \u2014 use an oss-crs-infra:<module>\nreference for framework-provided builds (e.g., oss-crs-infra:default-builder).",
+      "properties": {
+        "additional_env": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Extra environment variables",
+          "propertyNames": {
+            "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+          },
+          "type": "object"
+        },
+        "dockerfile": {
+          "description": "Path relative to the CRS root, or oss-crs-infra:<module>",
+          "pattern": "^(oss-crs-infra:.+|.*Dockerfile.*)$",
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "outputs": {
+          "items": {
+            "pattern": "^(?!.*\\.\\.).*$",
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "snapshot": {
+          "deprecated": true,
+          "description": "No longer used by OSS-CRS; this key is ignored and can be removed."
+        }
+      },
+      "required": [
+        "name",
+        "dockerfile"
+      ],
+      "type": "object"
+    },
+    "CRSRunPhase": {
+      "additionalProperties": {
+        "$ref": "#/$defs/CRSRunPhaseModule"
+      },
+      "description": "Run-phase modules, keyed by module name",
+      "type": "object"
+    },
+    "CRSRunPhaseModule": {
+      "additionalProperties": false,
+      "description": "Configuration for a single CRS run phase module.\n\nA module's run image is always *prebuilt* by the framework and consumed\nread-only at run time. The build phase is selected by ``target_dependent``:\n\n- ``target_dependent: true`` (default): the image depends on the specific target\n  (e.g. ``FROM ${target_base_image}``) and is built during the\n  build-target phase, keyed by the target hash. Its tag is derived as\n  ``oss-crs-runner:<crs>-<module>-<target_hash>``.\n- ``target_dependent: false``: the image is target-independent and is built\n  once during the prepare phase. Its tag is derived by the framework as\n  ``oss-crs-runner:<crs>-<module>``.\n\n``dockerfile`` is always required and may be a file path or an\n``oss-crs-infra:<module>`` reference.",
+      "properties": {
+        "additional_env": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Extra environment variables",
+          "propertyNames": {
+            "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+          },
+          "type": "object"
+        },
+        "dockerfile": {
+          "description": "Path relative to the CRS root, or oss-crs-infra:<module>",
+          "pattern": "^(oss-crs-infra:.+|.*Dockerfile.*)$",
+          "type": "string"
+        },
+        "run_snapshot": {
+          "deprecated": true,
+          "description": "No longer used by OSS-CRS; this key is ignored and can be removed."
+        },
+        "target_dependent": {
+          "default": true,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "dockerfile"
+      ],
+      "type": "object"
+    },
+    "CRSType": {
+      "enum": [
+        "bug-finding",
+        "bug-fixing",
+        "bug-fixing-ensemble",
+        "bug-finding-triage",
+        "seed-filter",
+        "harness-gen",
+        "auditing"
+      ],
+      "type": "string"
+    },
+    "FuzzingEngine": {
+      "enum": [
+        "libfuzzer",
+        "afl",
+        "honggfuzz",
+        "centipede",
+        "none",
+        "wycheproof"
+      ],
+      "type": "string"
+    },
+    "PreparePhase": {
+      "additionalProperties": false,
+      "description": "Configuration for the prepare phase.",
+      "properties": {
+        "hcl": {
+          "description": "Docker Buildx bake file (.hcl)",
+          "pattern": "\\.hcl$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "hcl"
+      ],
+      "type": "object"
+    },
+    "SupportedTarget": {
+      "additionalProperties": false,
+      "description": "Configuration for supported targets.",
+      "properties": {
+        "architecture": {
+          "items": {
+            "$ref": "#/$defs/TargetArch"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "fuzzing_engine": {
+          "items": {
+            "$ref": "#/$defs/FuzzingEngine"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "language": {
+          "items": {
+            "$ref": "#/$defs/TargetLanguage"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "mode": {
+          "items": {
+            "$ref": "#/$defs/TargetMode"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "sanitizer": {
+          "items": {
+            "$ref": "#/$defs/TargetSanitizer"
+          },
+          "type": "array",
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "mode",
+        "language"
+      ],
+      "type": "object"
+    },
+    "TargetArch": {
+      "enum": [
+        "x86_64",
+        "i386",
+        "aarch64"
+      ],
+      "type": "string"
+    },
+    "TargetBuildPhase": {
+      "anyOf": [
+        {
+          "items": {
+            "$ref": "#/$defs/BuildConfig"
+          },
+          "type": "array"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "builds": {
+              "items": {
+                "$ref": "#/$defs/BuildConfig"
+              },
+              "type": "array"
+            }
+          },
+          "type": "object"
+        }
+      ],
+      "description": "Configuration for the target build phase."
+    },
+    "TargetLanguage": {
+      "enum": [
+        "c",
+        "c++",
+        "go",
+        "rust",
+        "python",
+        "jvm",
+        "swift",
+        "javascript",
+        "ruby",
+        "lua"
+      ],
+      "type": "string"
+    },
+    "TargetMode": {
+      "enum": [
+        "full",
+        "delta"
+      ],
+      "type": "string"
+    },
+    "TargetSanitizer": {
+      "enum": [
+        "address",
+        "memory",
+        "undefined",
+        "thread",
+        "coverage",
+        "introspector",
+        "hwaddress",
+        "none"
+      ],
+      "type": "string"
+    }
+  },
+  "$id": "https://raw.githubusercontent.com/ossf/oss-crs/main/schemas/crs.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "See docs/config/crs.md.",
+  "properties": {
+    "crs_run_phase": {
+      "$ref": "#/$defs/CRSRunPhase"
+    },
+    "docker_registry": {
+      "default": "",
+      "type": "string"
+    },
+    "name": {
+      "type": "string"
+    },
+    "prepare_phase": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PreparePhase"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "required_envs": {
+      "anyOf": [
+        {
+          "items": {
+            "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+            "type": "string"
+          },
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "required_inputs": {
+      "anyOf": [
+        {
+          "items": {
+            "enum": [
+              "bug-candidate",
+              "diff",
+              "patch",
+              "pov",
+              "report",
+              "seed"
+            ]
+          },
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "required_llms": {
+      "anyOf": [
+        {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "run": {
+      "deprecated": true,
+      "description": "No longer used by OSS-CRS; this key is ignored and can be removed."
+    },
+    "supported_target": {
+      "$ref": "#/$defs/SupportedTarget"
+    },
+    "target_build_phase": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/TargetBuildPhase"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "type": {
+      "items": {
+        "$ref": "#/$defs/CRSType"
+      },
+      "minItems": 1,
+      "type": "array",
+      "uniqueItems": true
+    },
+    "version": {
+      "pattern": "\\S",
+      "type": "string"
+    }
+  },
+  "required": [
+    "name",
+    "type",
+    "version",
+    "crs_run_phase",
+    "supported_target"
+  ],
+  "title": "OSS-CRS CRS configuration (oss-crs/crs.yaml)",
+  "type": "object"
+}
