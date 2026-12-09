@@ -187,6 +187,7 @@ OSS-CRS is designed to make CRS development simple. Follow the [CRS Development 
 - [CRS Configuration](docs/config/crs.md): CRS config reference
 - [CRS-Compose Configuration](docs/config/crs-compose.md): Compose file reference
 - [LLM Configuration](docs/config/llm.md): LLM provider setup
+- [Shell Completion](docs/shell-completion.md): Tab completion for bash, zsh and fish
 - [Changelog](CHANGELOG.md): Breaking changes, deprecations, and migration notes
 - [Plan](PLAN.md): Upcoming features and planned improvements
 
