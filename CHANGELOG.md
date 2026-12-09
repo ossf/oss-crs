@@ -8,6 +8,9 @@ stricter subset of Keep a Changelog).
 
 ### Changed
 
+- `libCRS` file copy helpers (`rsync_copy`, `rsync_copy_files`) now use pure Python with atomic temp-file replacement instead of shelling out to `rsync`, removing the `rsync` runtime dependency from `libCRS` and `libCRS/install.sh`.
+- `oss-crs-deps` (`libCRS/deps.Dockerfile`) now includes `/wheelhouse` with `libcrs` and its pure-Python/manylinux dependencies so Python CRS containers can install the `libCRS` Python API offline into any Python >= 3.10 interpreter.
+
 - Auditing CRS type: does not require a target harness and produces bug-candidates
 - `oss-crs export` and `oss-crs import` commands — imports/exports docker images/CRS source code to transfer to another host.
 - Run-phase modules now default to `target_dependent: true`, so their images are built once per target during `build-target`. Set `target_dependent: false` for modules that can be built once during `prepare`.

@@ -30,10 +30,6 @@ if [ -f "$HOME/.local/bin/env" ]; then
 fi
 export PATH="$HOME/.local/bin:$PATH"
 
-# Install runtime dependency required by libCRS copy helpers.
-apt-get update
-apt-get install -y --no-install-recommends rsync
-
 if [ "$INSTALL_CLI" = true ]; then
   # Install as CLI tool (isolated venv for the entry point)
   uv tool install "$SCRIPT_DIR" --force

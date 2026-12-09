@@ -2,7 +2,8 @@
 from enum import Enum
 import os
 import hashlib
-import subprocess
+import shutil
+import tempfile
 from pathlib import Path
 
 
@@ -31,38 +32,72 @@ def get_run_env_type() -> EnvType:
     return _OSS_CRS_RUN_ENV_TYPE
 
 
-def rsync_copy(src: Path, dst: Path) -> None:
-    # Create parent directories
+def _copy_entry_atomic(src: Path, dst: Path) -> None:
+    """Copy a single file or symlink to dst using a temp file + atomic replace."""
     dst.parent.mkdir(parents=True, exist_ok=True)
+    if src.is_symlink():
+        target = os.readlink(src)
+        fd, tmp_name = tempfile.mkstemp(prefix=".tmp.", dir=dst.parent)
+        os.close(fd)
+        tmp_path = Path(tmp_name)
+        try:
+            tmp_path.unlink()
+            os.symlink(target, tmp_path)
+            os.replace(tmp_path, dst)
+        except Exception:
+            tmp_path.unlink(missing_ok=True)
+            raise
+        return
 
-    if src.is_dir():
-        # Directory: copy everything recursively
-        subprocess.run(["rsync", "-a", "--", f"{src}/", f"{dst}/"], check=True)
+    with src.open("rb") as src_f:
+        fd, tmp_name = tempfile.mkstemp(prefix=".tmp.", dir=dst.parent)
+        tmp_path = Path(tmp_name)
+        try:
+            with os.fdopen(fd, "wb") as dst_f:
+                shutil.copyfileobj(src_f, dst_f)
+                dst_f.flush()
+            shutil.copystat(src, tmp_path)
+            os.replace(tmp_path, dst)
+        except Exception:
+            tmp_path.unlink(missing_ok=True)
+            raise
+
+
+def rsync_copy(src: Path, dst: Path) -> None:
+    """Copy a file, symlink, or directory recursively using pure Python."""
+    if not src.exists() and not src.is_symlink():
+        raise FileNotFoundError(f"Source path does not exist: {src}")
+
+    if src.is_dir() and not src.is_symlink():
+        dst.mkdir(parents=True, exist_ok=True)
+        copied_dirs: list[tuple[Path, Path]] = []
+        for dirpath, dirnames, filenames in os.walk(src, followlinks=False):
+            src_dir = Path(dirpath)
+            rel = src_dir.relative_to(src)
+            target_dir = dst / rel
+            target_dir.mkdir(parents=True, exist_ok=True)
+            copied_dirs.append((src_dir, target_dir))
+            for d in list(dirnames):
+                src_sub = src_dir / d
+                if src_sub.is_symlink():
+                    _copy_entry_atomic(src_sub, target_dir / d)
+                    dirnames.remove(d)
+            for f in filenames:
+                _copy_entry_atomic(src_dir / f, target_dir / f)
+        for src_dir, target_dir in reversed(copied_dirs):
+            shutil.copystat(src_dir, target_dir)
     else:
-        # File: just copy it (rsync uses temp-file + atomic rename internally)
-        subprocess.run(["rsync", "-a", "--", str(src), str(dst)], check=True)
+        _copy_entry_atomic(src, dst)
 
 
 def rsync_copy_files(src_dir: Path, names: list[str], dst_dir: Path) -> None:
-    """Copy direct child files from src_dir to dst_dir with one rsync process."""
+    """Copy direct child files from src_dir to dst_dir using pure Python."""
     if not names:
         return
 
     dst_dir.mkdir(parents=True, exist_ok=True)
-    files_from = b"\0".join(os.fsencode(name) for name in names) + b"\0"
-    subprocess.run(
-        [
-            "rsync",
-            "-a",
-            "--from0",
-            "--files-from=-",
-            "--",
-            f"{src_dir}/",
-            f"{dst_dir}/",
-        ],
-        input=files_from,
-        check=True,
-    )
+    for name in names:
+        _copy_entry_atomic(src_dir / name, dst_dir / name)
 
 
 def is_data_file(path: Path) -> bool:
