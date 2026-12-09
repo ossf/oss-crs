@@ -4,6 +4,7 @@ import re
 import json
 from enum import Enum
 from pathlib import Path
+from collections.abc import Sequence
 from typing import Any, Optional
 from pydantic import BaseModel, Field, field_validator, model_validator
 import yaml
@@ -251,6 +252,17 @@ class CRSComposeConfig(BaseModel):
         """Parse CRS Compose config from YAML file."""
         with open(Path(filepath), "r") as f:
             return cls.from_yaml(f.read())
+
+    @classmethod
+    def from_yaml_files(cls, filepaths: "Sequence[str | Path]") -> "CRSComposeConfig":
+        """Parse CRS Compose config from a base file plus override files.
+
+        Later files are deep-merged over earlier ones; see
+        :mod:`oss_crs.src.config.compose_merge` for the rules.
+        """
+        from .compose_merge import load_compose_files
+
+        return cls.from_dict(load_compose_files([Path(p) for p in filepaths]))
 
     @classmethod
     def from_dict(cls, data: dict) -> "CRSComposeConfig":
