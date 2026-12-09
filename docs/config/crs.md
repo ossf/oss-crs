@@ -19,6 +19,23 @@ Configuration files are written in YAML format and must be placed `oss-crs/crs.y
 
 A CRS configuration file defines how a Cyber Reasoning System is prepared, built, and run. The configuration is validated using Pydantic models and can be loaded from YAML files.
 
+### Editor Support
+
+A JSON Schema for this file is published at
+[`schemas/crs.schema.json`](https://raw.githubusercontent.com/ossf/oss-crs/main/schemas/crs.schema.json), so YAML-aware editors
+(for example VS Code with the Red Hat YAML extension) can autocomplete keys and
+flag mistakes as you type. Add this first line to `oss-crs/crs.yaml`:
+
+```yaml
+# yaml-language-server: $schema=https://raw.githubusercontent.com/ossf/oss-crs/main/schemas/crs.schema.json
+```
+
+The schema mirrors OSS-CRS's own validation, with two differences. Unknown keys
+are errors, so typos such as `target_dependant` show up, although OSS-CRS
+silently ignores them at run time. Keys OSS-CRS no longer reads (`run`, a
+build's `snapshot`, a module's `run_snapshot`) are marked deprecated instead.
+`uv run oss-crs schema crs` prints the schema for the checked-out version.
+
 ## Root Configuration
 
 The root `CRSConfig` object contains the following fields:

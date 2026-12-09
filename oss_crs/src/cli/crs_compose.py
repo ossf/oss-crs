@@ -19,6 +19,7 @@ from .setup import add_setup_command, handle_setup
 from .export import handle_export
 from .import_cmd import handle_import
 from .list_harnesses import add_list_harnesses_command, handle_list_harnesses
+from ..schema import add_schema_command, handle_schema
 
 
 DEFAULT_WORK_DIR = (Path(__file__) / "../../../../.oss-crs-workdir").resolve()
@@ -889,6 +890,7 @@ def cli() -> bool | int:
     add_setup_command(subparsers)
     add_web_ui_command(subparsers)
     add_list_harnesses_command(subparsers, DEFAULT_WORK_DIR)
+    add_schema_command(subparsers)
 
     argv = sys.argv[1:]
     _warn_deprecated_cli_aliases(argv)
@@ -904,6 +906,8 @@ def cli() -> bool | int:
         return handle_setup(args)
     if args.command == "web-ui":
         return handle_web_ui(args)
+    if args.command == "schema":
+        return handle_schema(args)
 
     # Resolve all Path arguments to absolute paths so that relative paths
     # (e.g., --fuzz-proj-path ../ghostscript) work regardless of cwd.
