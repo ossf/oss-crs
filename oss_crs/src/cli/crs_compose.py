@@ -19,6 +19,7 @@ from .setup import add_setup_command, handle_setup
 from .export import handle_export
 from .import_cmd import handle_import
 from .list_harnesses import add_list_harnesses_command, handle_list_harnesses
+from .completion import add_completion_command, handle_completion
 
 
 DEFAULT_WORK_DIR = (Path(__file__) / "../../../../.oss-crs-workdir").resolve()
@@ -867,9 +868,8 @@ def _sigterm_handler(signum, frame):
     raise KeyboardInterrupt("SIGTERM received")
 
 
-def cli() -> bool | int:
-    signal.signal(signal.SIGTERM, _sigterm_handler)
-    load_dotenv()
+def build_parser() -> argparse.ArgumentParser:
+    """Build the full ``oss-crs`` argument parser (also used for completion)."""
     parser = argparse.ArgumentParser(
         prog="oss-crs", description="OSS-CRS: Cyber Reasoning System orchestration CLI"
     )
@@ -889,6 +889,14 @@ def cli() -> bool | int:
     add_setup_command(subparsers)
     add_web_ui_command(subparsers)
     add_list_harnesses_command(subparsers, DEFAULT_WORK_DIR)
+    add_completion_command(subparsers)
+    return parser
+
+
+def cli() -> bool | int:
+    signal.signal(signal.SIGTERM, _sigterm_handler)
+    load_dotenv()
+    parser = build_parser()
 
     argv = sys.argv[1:]
     _warn_deprecated_cli_aliases(argv)
@@ -904,6 +912,8 @@ def cli() -> bool | int:
         return handle_setup(args)
     if args.command == "web-ui":
         return handle_web_ui(args)
+    if args.command == "completion":
+        return handle_completion(args, build_parser())
 
     # Resolve all Path arguments to absolute paths so that relative paths
     # (e.g., --fuzz-proj-path ../ghostscript) work regardless of cwd.
