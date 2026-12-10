@@ -104,6 +104,7 @@ stricter subset of Keep a Changelog).
   `_relative_repo_hint`).
 
 ### Fixed
+- MCP server Dockerfile path detection (`_is_dockerfile_path` and `MCPRegistry`) now recognizes rooted Windows paths (drive, UNC, and `\`-rooted, keeping drive-less `\`-rooted resolution consistent with `Path.resolve()`) and backslash-relative prefixes on Windows hosts and reads registry YAML files as UTF-8, fixing custom Dockerfile builds resolved on Windows.
 - Auto-generated run and build ids now carry 6 random characters after the timestamp instead of 2 (e.g. `1739819274ab3kq9`), so runs started in the same second no longer have a 1-in-1296 chance of sharing a run directory and Docker Compose project name. Ids passed via `--run-id`/`--build-id` and existing run directories are unaffected.
 - Runner/builder OS mismatch for targets pinned to a newer base image. Fixes glibc symbol mismatch errors
 - Builder and runner sidecar APIs now reject path-like CRS, harness, and

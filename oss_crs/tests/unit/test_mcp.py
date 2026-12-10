@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 """Tests for MCP server configuration and registry."""
 
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 import pytest
 import yaml
@@ -9,6 +9,7 @@ import yaml
 from oss_crs.src.config.mcp import (
     MCPRegistry,
     MCPServerConfig,
+    _is_dockerfile_path,
     ensure_mcp_server_image,
     get_default_registry_dir,
     load_mcp_servers,
@@ -244,28 +245,158 @@ def test_explicit_dockerfile_build_uses_parent_context(tmp_path, monkeypatch, fi
     assert server.resolved_image == server.model_copy().resolved_image
 
 
-def test_registry_resolves_relative_dockerfile_from_yaml_directory(tmp_path):
+@pytest.mark.parametrize("filename", ["Dockerfile", "custom.recipe"])
+@pytest.mark.parametrize(
+    "sep",
+    [
+        "/",
+        pytest.param(
+            "\\",
+            marks=pytest.mark.skipif(
+                __import__("os").name != "nt", reason="Windows backslash path"
+            ),
+        ),
+    ],
+)
+def test_registry_resolves_relative_dockerfile_from_yaml_directory(
+    tmp_path, monkeypatch, filename, sep
+):
+    import builtins
+
     registry = tmp_path / "registry"
     registry.mkdir()
-    dockerfile = tmp_path / "server" / "Dockerfile"
+    dockerfile = tmp_path / "server" / filename
     dockerfile.parent.mkdir()
-    dockerfile.write_text("FROM scratch\n")
-    (registry / "test.yaml").write_text(
-        yaml.safe_dump(
-            {
-                "name": "test",
-                "image": "../server/Dockerfile",
-                "url": "http://test/mcp",
-            }
-        )
+    dockerfile.write_text("FROM scratch\n", encoding="utf-8")
+    rel_image = f"..{sep}server{sep}{filename}"
+    raw_yaml = yaml.safe_dump(
+        {
+            "name": "test",
+            "image": rel_image,
+            "url": "http://test/mcp",
+            "command": ["mcp-serve", "\U0001f50d"],
+        },
+        allow_unicode=True,
     )
+    yaml_path = registry / "test.yaml"
+    yaml_path.write_bytes(raw_yaml.encode("utf-8"))
+
+    real_open = builtins.open
+    seen_encodings = []
+
+    def checked_open(file, mode="r", *args, **kwargs):
+        if Path(file) == yaml_path and "b" not in mode:
+            seen_encodings.append(kwargs.get("encoding"))
+        return real_open(file, mode, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "open", checked_open)
     server = MCPRegistry(registry).get("test")
-    assert server.dockerfile_path == dockerfile
+    assert seen_encodings == ["utf-8"]
+    assert server.dockerfile_path == dockerfile.resolve()
+    assert server.resolved_image.startswith("oss-crs-mcp/test:")
+    assert server.command == ["mcp-serve", "\U0001f50d"]
     other = MCPServerConfig(
-        name="test", image=str(tmp_path / "other" / "Dockerfile"), url="http://test/mcp"
+        name="test", image=str(tmp_path / "other" / filename), url="http://test/mcp"
     )
     with pytest.raises(ValueError, match="Dockerfile.*not.*file"):
         _ = other.resolved_image
+
+
+@pytest.mark.parametrize(
+    ("path_cls", "image", "expected"),
+    [
+        (PurePosixPath, "/opt/mcp/custom.recipe", True),
+        (PurePosixPath, "./custom.recipe", True),
+        (PurePosixPath, "../server/custom.recipe", True),
+        (PurePosixPath, "~/mcp/custom.recipe", True),
+        (PurePosixPath, "sub/dir/Dockerfile.dev", True),
+        (PurePosixPath, "sub/dir/mcp.dockerfile", True),
+        (PurePosixPath, "ghcr.io/oss-crs/mcp-ripgrep:latest", False),
+        (PurePosixPath, "localhost:5000/mcp-server:1.0", False),
+        (PurePosixPath, "org/repo.dockerfile:1.0", False),
+        (PurePosixPath, "ghcr.io/org/mcp@sha256:0123456789abcdef", False),
+        (PurePosixPath, "c:latest", False),
+        (PureWindowsPath, r"C:\Users\dev\mcp\custom.recipe", True),
+        (PureWindowsPath, "C:/work/mcp/Containerfile", True),
+        (PureWindowsPath, r"\\fileserver\share\mcp\custom.recipe", True),
+        (PureWindowsPath, r"\work\mcp\custom.recipe", True),
+        (PureWindowsPath, "./custom.recipe", True),
+        (PureWindowsPath, "../server/custom.recipe", True),
+        (PureWindowsPath, "~/mcp/custom.recipe", True),
+        (PureWindowsPath, r".\custom.recipe", True),
+        (PureWindowsPath, r"..\server\custom.recipe", True),
+        (PureWindowsPath, r"~\mcp\custom.recipe", True),
+        (PureWindowsPath, r"sub\dir\Dockerfile.dev", True),
+        (PureWindowsPath, r"sub\dir\mcp.dockerfile", True),
+        (PureWindowsPath, "ghcr.io/oss-crs/mcp-ripgrep:latest", False),
+        (PureWindowsPath, "localhost:5000/mcp-server:1.0", False),
+        (PureWindowsPath, "a:5000/mcp-server:1.0", False),
+        (PureWindowsPath, "c:latest", False),
+        (PureWindowsPath, "org/repo.dockerfile:1.0", False),
+        (PureWindowsPath, "ghcr.io/org/mcp@sha256:0123456789abcdef", False),
+        (PureWindowsPath, "oss-crs-mcp/ast-grep:latest", False),
+    ],
+)
+def test_is_dockerfile_path_cross_platform(path_cls, image, expected):
+    assert _is_dockerfile_path(image, _path_cls=path_cls) is expected
+
+
+@pytest.mark.skipif(
+    __import__("os").name != "nt", reason="Windows root-relative path semantics"
+)
+@pytest.mark.parametrize("filename", ["Dockerfile", "mcp.dockerfile", "custom.recipe"])
+def test_registry_root_relative_windows_path_not_joined_to_yaml_drive(
+    tmp_path, monkeypatch, filename
+):
+    registry = tmp_path / "registry"
+    registry.mkdir()
+    target_dir = tmp_path / "rooted_srv"
+    target_dir.mkdir()
+    dockerfile = target_dir / filename
+    dockerfile.write_text("FROM scratch\n", encoding="utf-8")
+
+    monkeypatch.chdir(tmp_path)
+    rel_from_drive_root = "\\" + str(
+        dockerfile.resolve().relative_to(dockerfile.resolve().anchor)
+    )
+    real_yaml = registry / "test.yaml"
+    real_yaml.write_text(
+        yaml.safe_dump(
+            {"name": "test", "image": rel_from_drive_root, "url": "http://test/mcp"}
+        ),
+        encoding="utf-8",
+    )
+
+    # Simulate registry YAML living on a different drive (Z:\registry\test.yaml) than CWD
+    # while reading bytes from real_yaml, proving yaml_file.parent's drive never hijacks \...
+    other_drive = "Z:" if dockerfile.resolve().drive.upper() != "Z:" else "Y:"
+
+    class CrossDriveYamlFile:
+        parent = Path(f"{other_drive}\\registry")
+
+        def __fspath__(self):
+            return str(real_yaml)
+
+        def __lt__(self, other):
+            return False
+
+        def __str__(self):
+            return f"{other_drive}\\registry\\test.yaml"
+
+    class FakeRegistryDir:
+        def exists(self):
+            return True
+
+        def glob(self, pattern):
+            assert pattern == "*.yaml"
+            return [CrossDriveYamlFile()]
+
+    server = MCPRegistry(FakeRegistryDir()).get("test")  # type: ignore[arg-type]
+    assert (
+        server.dockerfile_path
+        == Path(rel_from_drive_root).resolve()
+        == dockerfile.resolve()
+    )
 
 
 def test_missing_dockerfile_fails_without_pulling(tmp_path, monkeypatch):
