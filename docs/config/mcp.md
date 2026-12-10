@@ -79,11 +79,15 @@ During `oss-crs prepare`, the framework collects the distinct server names used
 by all CRS entries and prepares their images once per server definition.
 
 To build using a Dockerfile, set `image` to an absolute path or a relative path
-(for example `./server/Dockerfile`). Paths beginning with `/`, `./`, `../`, or
-`~/`, filenames starting with `Dockerfile`, and filenames ending in
-`.dockerfile` are recognized as Dockerfile paths. Relative paths are resolved
-against the registry YAML's directory. Missing files and directory paths fail
-with an error instead of falling back to a registry pull.
+(for example `./server/Dockerfile`). Rooted host paths (beginning with `/` on
+POSIX, or a drive, UNC, or `\` root on Windows), relative or home paths
+beginning with `./`, `../`, or `~/` (plus `.\`, `..\`, or `~\` on Windows),
+filenames starting with `Dockerfile`, and filenames ending in `.dockerfile` are
+recognized as Dockerfile paths. Relative paths are resolved against the
+registry YAML's directory (on Windows, drive-less `\`-rooted paths resolve
+against the current drive rather than the registry YAML's drive). Missing files
+and directory paths fail with an error instead of falling back to a registry
+pull.
 
 The build context is always the Dockerfile's parent directory; `COPY` and
 `ADD` paths must refer to files within that directory. Preparation builds with

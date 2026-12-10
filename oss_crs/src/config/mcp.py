@@ -8,19 +8,30 @@ This module provides the schema for MCP server definitions (stored in
 import subprocess
 import re
 import hashlib
-from pathlib import Path
+from pathlib import Path, PurePath, PureWindowsPath
 from typing import Optional
 
 import yaml
 from pydantic import BaseModel, field_validator
 
 
-def _is_dockerfile_path(image: str) -> bool:
+def _is_dockerfile_path(
+    image: str,
+    *,
+    _path_cls: type[PurePath] = Path,
+) -> bool:
     """Distinguish explicit filesystem paths from Docker image references."""
+    path = _path_cls(image)
+    rel_prefixes: tuple[str, ...] = (
+        ("./", "../", "~/", ".\\", "..\\", "~\\")
+        if isinstance(path, PureWindowsPath)
+        else ("./", "../", "~/")
+    )
     return (
-        image.startswith(("/", "./", "../", "~/"))
-        or Path(image).name.startswith("Dockerfile")
-        or Path(image).suffix == ".dockerfile"
+        bool(path.root)
+        or image.startswith(rel_prefixes)
+        or path.name.startswith("Dockerfile")
+        or path.suffix == ".dockerfile"
     )
 
 
@@ -172,7 +183,7 @@ class MCPRegistry:
             return
 
         for yaml_file in sorted(self.registry_dir.glob("*.yaml")):
-            with open(yaml_file) as f:
+            with open(yaml_file, encoding="utf-8") as f:
                 data = yaml.safe_load(f)
 
             if not data:
@@ -181,7 +192,7 @@ class MCPRegistry:
             server = MCPServerConfig(**data)
             if _is_dockerfile_path(server.image):
                 path = Path(server.image).expanduser()
-                if not path.is_absolute():
+                if not path.is_absolute() and not path.root:
                     path = yaml_file.parent / path
                 server.image = str(path.resolve())
             if server.name in self._servers:
