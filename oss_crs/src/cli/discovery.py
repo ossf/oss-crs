@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: MIT
 """Image discovery helpers for clean and export commands."""
 
+import re
+
 import docker
 import docker.errors
 from pathlib import Path
@@ -16,6 +18,11 @@ from ..constants import (
 )
 from ..crs_compose import _lifecycle_needed
 from ..utils import log_warning, preserved_runner_image_name
+
+
+# Target-dependent runner tags end in the 12-hex-char target hash;
+# target-independent ones (built by prepare) have no such suffix.
+_TARGET_HASH_SUFFIX_RE = re.compile(r"-[0-9a-f]{12}$")
 
 
 def _dedupe(lst: list[str]) -> list[str]:
@@ -165,7 +172,7 @@ def discover_build_target_images(
             if not tag.startswith(f"{PRESERVED_RUNNER_REPO}:"):
                 continue
             _, _, tag_suffix = tag.partition(":")
-            if not tag_suffix:
+            if not tag_suffix or not _TARGET_HASH_SUFFIX_RE.search(tag_suffix):
                 continue
             for crs_name in crs_names:
                 if tag_suffix.startswith(f"{crs_name}-"):
