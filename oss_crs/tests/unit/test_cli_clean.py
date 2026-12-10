@@ -925,3 +925,24 @@ class TestGetBakeImageTags:
             result = crs.get_bake_image_tags()
 
         assert result == []
+
+
+def test_build_target_discovery_keeps_prepare_runner_images():
+    """Target-independent runner images belong to prepare, not build-target."""
+    prepare_tag = "oss-crs-runner:atlantis-c-fuzzer"
+    target_tag = "oss-crs-runner:atlantis-c-patcher-0a1b2c3d4e5f"
+    images = [MagicMock(tags=[prepare_tag]), MagicMock(tags=[target_tag])]
+
+    crs = MagicMock()
+    crs.name = "atlantis-c"
+    compose = MagicMock()
+    compose.crs_list = [crs]
+    compose.work_dir.iter_builds.return_value = []
+
+    with patch("oss_crs.src.cli.discovery.docker.from_env") as from_env:
+        from_env.return_value.images.list.side_effect = lambda name=None: (
+            images if name == "oss-crs-runner" else []
+        )
+        builders, _, _ = discover_build_target_images(compose)
+
+    assert builders == [target_tag]
