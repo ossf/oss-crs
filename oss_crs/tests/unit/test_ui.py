@@ -902,3 +902,140 @@ def test_run_command_with_streaming_output_keeps_full_success_output(
 
     assert result.success is True
     assert result.output == "\n".join(f"log line {i}" for i in range(total))
+
+
+def _render_error_panels(progress: MultiTaskProgress) -> str:
+    console = Console(file=io.StringIO(), width=200, color_system=None)
+    console.print(progress._build_display())
+    output = console.file.getvalue()  # type: ignore[attr-defined]
+    return output
+
+
+def test_failed_ancestors_do_not_repeat_subtask_error() -> None:
+    """A failure passed up unchanged is shown once, by the task that failed."""
+    progress = MultiTaskProgress(tasks=[], title="test")
+    root_cause = "failed to solve: no space left on device"
+
+    def build(p: MultiTaskProgress) -> TaskResult:
+        p.add_task(
+            "compose build",
+            lambda _p: TaskResult(success=False, error=root_cause),
+        )
+        return p.run_added_tasks()
+
+    def crs(p: MultiTaskProgress) -> TaskResult:
+        p.add_task("build", build)
+        return p.run_added_tasks()
+
+    progress.add_task("crs-libfuzzer", crs)
+    result = progress.run_added_tasks()
+
+    assert result.success is False
+    assert result.error == root_cause
+    assert progress.error_info == {"crs-libfuzzer/build/compose build": root_cause}
+    assert _render_error_panels(progress).count(root_cause) == 1
+
+
+def test_failed_ancestor_shows_only_context_it_adds() -> None:
+    """An ancestor that appends context shows that context, not the error again."""
+    progress = MultiTaskProgress(tasks=[], title="test")
+    root_cause = "Command failed with exit code 1"
+    context = "📝 Docker compose file contents:\n---\nservices: {}\n---"
+
+    def build(p: MultiTaskProgress) -> TaskResult:
+        p.add_task(
+            "compose run",
+            lambda _p: TaskResult(success=False, error=root_cause),
+        )
+        ret = p.run_added_tasks()
+        return TaskResult(success=False, error=f"{ret.error}\n{context}")
+
+    def crs(p: MultiTaskProgress) -> TaskResult:
+        p.add_task("build", build)
+        return p.run_added_tasks()
+
+    progress.add_task("crs-libfuzzer", crs)
+    result = progress.run_added_tasks()
+
+    # Callers still receive the whole message.
+    assert result.error == f"{root_cause}\n{context}"
+    assert progress.error_info == {
+        "crs-libfuzzer/build/compose run": root_cause,
+        "crs-libfuzzer/build": context,
+    }
+    rendered = _render_error_panels(progress)
+    assert rendered.count(root_cause) == 1
+    assert rendered.count("services: {}") == 1
+
+
+def test_unrelated_ancestor_error_is_still_shown() -> None:
+    """An ancestor reporting a different error keeps its own panel."""
+    progress = MultiTaskProgress(tasks=[], title="test")
+
+    def parent(p: MultiTaskProgress) -> TaskResult:
+        p.add_task("child", lambda _p: TaskResult(success=False, error="child broke"))
+        p.run_added_tasks()
+        return TaskResult(success=False, error="parent gave up")
+
+    progress.add_task("parent", parent)
+    progress.run_added_tasks()
+
+    assert progress.error_info == {
+        "parent/child": "child broke",
+        "parent": "parent gave up",
+    }
+
+
+def test_docker_compose_build_failure_lists_compose_file_once(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """Issue #627: a failed compose build should show its output and file once."""
+    compose_file = tmp_path / "docker-compose.yaml"
+    compose_file.write_text("services:\n  target_builder:\n    image: x\n")
+    progress = MultiTaskProgress(
+        tasks=[],
+        title="test",
+        console=Console(file=io.StringIO(), force_interactive=False, width=120),
+    )
+    monkeypatch.setattr(
+        "oss_crs.src.ui.subprocess.Popen",
+        lambda *args, **kwargs: _FakeStreamingProcess(
+            ["ERROR: failed to solve: no space left on device"], returncode=1
+        ),
+    )
+
+    def build(p: MultiTaskProgress) -> TaskResult:
+        p.add_task(
+            "Prepare docker images defined in docker compose file",
+            lambda _p: _p.docker_compose_build("proj", compose_file),
+        )
+        return p.run_added_tasks()
+
+    def crs(p: MultiTaskProgress) -> TaskResult:
+        p.add_task("build", build)
+        return p.run_added_tasks()
+
+    progress.add_task("crs-libfuzzer", crs)
+    result = progress.run_added_tasks()
+
+    assert result.success is False
+    rendered = _render_error_panels(progress)
+    assert rendered.count("no space left on device") == 1
+    assert rendered.count("image: x") == 1
+    assert rendered.count("Error: ") == 1
+
+
+def test_headless_error_log_does_not_repeat_recorded_prefix() -> None:
+    buffer = io.StringIO()
+    progress = MultiTaskProgress(
+        tasks=[],
+        title="test",
+        console=Console(file=buffer, force_interactive=False, width=200),
+    )
+
+    progress.set_error_info("task", "command failed")
+    progress.set_error_info("task", "command failed\nextra context")
+
+    printed = buffer.getvalue()
+    assert printed.count("command failed") == 1
+    assert printed.count("extra context") == 1
