@@ -2,6 +2,7 @@
 """Tests for the standalone ``list-harnesses`` command."""
 
 import argparse
+import shutil
 from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
@@ -192,6 +193,46 @@ def test_cached_build_is_reused_until_project_inputs_change(
     assert module.handle_list_harnesses(args) is True
     assert builds == [True, True]
     assert len(compiles) == 2
+
+
+def test_failed_build_is_not_reused_when_inputs_are_reverted(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    project = _make_project(tmp_path)
+    args = SimpleNamespace(
+        target_proj_path=project,
+        work_dir=tmp_path / ".oss-crs-workdir",
+    )
+    build_script = project / "build.sh"
+    working_script = build_script.read_text()
+
+    monkeypatch.setattr(
+        module.Target, "get_project_repository_head", lambda _target: "oss-head"
+    )
+    monkeypatch.setattr(
+        module.Target, "get_source_repository_head", lambda _target: "source-head"
+    )
+    monkeypatch.setattr(
+        module.Target, "build_docker_image", lambda _target, **_kwargs: "sample:tag"
+    )
+    monkeypatch.setattr(
+        module, "rm_with_docker", lambda path, **_kwargs: shutil.rmtree(path)
+    )
+
+    def fake_compile(_target, _image, out_dir):
+        if build_script.read_text() != working_script:
+            return False
+        _write_native_harness(out_dir / "sample_fuzzer")
+        return True
+
+    monkeypatch.setattr(module, "_compile_project", fake_compile)
+
+    assert module.handle_list_harnesses(args) is True
+    build_script.write_text("#!/bin/bash\nexit 1\n")
+    assert module.handle_list_harnesses(args) is False
+    build_script.write_text(working_script)
+    assert module.handle_list_harnesses(args) is True
+    assert capsys.readouterr().out.splitlines() == ["sample_fuzzer", "sample_fuzzer"]
 
 
 def test_cache_cleanup_uses_target_image_for_root_owned_files(
