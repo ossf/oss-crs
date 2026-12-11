@@ -104,6 +104,7 @@ stricter subset of Keep a Changelog).
   `_relative_repo_hint`).
 
 ### Fixed
+- `publish_final_snapshot()` no longer overwrites scanned `per_crs` artifact counts (`povs`, `seeds`, `bug-candidates`, `reports`, `patches`, `diffs`) with LiteLLM spend entries when a spend report exists, and safely handles `null` `totals`/`crs` fields in spend summaries.
 - Auto-generated run and build ids now carry 6 random characters after the timestamp instead of 2 (e.g. `1739819274ab3kq9`), so runs started in the same second no longer have a 1-in-1296 chance of sharing a run directory and Docker Compose project name. Ids passed via `--run-id`/`--build-id` and existing run directories are unaffected.
 - Runner/builder OS mismatch for targets pinned to a newer base image. Fixes glibc symbol mismatch errors
 - Builder and runner sidecar APIs now reject path-like CRS, harness, and
