@@ -450,7 +450,8 @@ class Target:
 
         If the working directory is clean, returns the current commit hash.
         Otherwise, returns a hash combining the commit hash and the diff of changes.
-        When no repo is available, delegates to __get_proj_hash().
+        When no repo is available, delegates to __get_proj_hash(). Otherwise the
+        project files are hashed too, since they are also baked into the image.
         """
         if self.repo_hash is not None:
             return self.repo_hash
@@ -467,7 +468,7 @@ class Target:
 
             # Check if working directory is clean
             if not repo.is_dirty(untracked_files=True):
-                self.repo_hash = commit_hash[:12]
+                self.repo_hash = self.__add_proj_hash(commit_hash)
                 return self.repo_hash
 
             # Dirty working directory - combine commit hash with changes
@@ -507,8 +508,15 @@ class Target:
                     except Exception:
                         hasher.update(b"<read-error>")
 
-            self.repo_hash = hasher.hexdigest()[:12]
+            self.repo_hash = self.__add_proj_hash(hasher.hexdigest())
             return self.repo_hash
+
+    def __add_proj_hash(self, source_hash: str) -> str:
+        """Combine a source hash with the project files used in the same build."""
+        if self.source_only:
+            return source_hash[:12]
+        combined = f"{source_hash}:{self.__get_proj_hash()}"
+        return hashlib.sha256(combined.encode()).hexdigest()[:12]
 
     def __build_docker_image_with_repo(
         self,
