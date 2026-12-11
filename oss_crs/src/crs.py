@@ -756,14 +756,15 @@ class CRS:
                 return TaskResult(success=True)
             docker_compose_contents = docker_compose_path.read_text()
             error = result.error or ""
-            error += "\n"
-            if docker_compose_output:
+            # When the build or run step itself failed, its error already is the
+            # compose output, and a failed build already lists the compose file.
+            # Only add what the error doesn't contain yet.
+            if docker_compose_output and docker_compose_output not in error:
                 error += (
-                    f"📝 Docker compose output:\n---\n{docker_compose_output}\n---\n"
+                    f"\n📝 Docker compose output:\n---\n{docker_compose_output}\n---"
                 )
-            error += (
-                f"📝 Docker compose file contents:\n---\n{docker_compose_contents}\n---"
-            )
+            if docker_compose_contents not in error:
+                error += f"\n📝 Docker compose file contents:\n---\n{docker_compose_contents}\n---"
             return TaskResult(success=False, error=error)
 
 

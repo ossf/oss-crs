@@ -119,6 +119,9 @@ class MultiTaskProgress:
         self.task_info: dict[str, str] = {}  # Info text for each task
         self.cmd_info: dict[str, tuple[str, str]] = {}  # (cmd, cwd) for each task
         self.error_info: dict[str, str] = {}  # Error message for failed tasks
+        # Unshortened error each failed task returned, used to avoid repeating
+        # a subtask's error in its ancestors' panels
+        self._full_errors: dict[str, str] = {}
         self.task_notes: dict[str, list[str]] = {}  # Notes for each task
         self.current_output_lines: list[str] = []
         self.max_output_lines = 10
@@ -380,11 +383,19 @@ class MultiTaskProgress:
 
     def set_error_info(self, task_name: str, error: str) -> None:
         """Set error message for a failed task."""
+        previous = self.error_info.get(task_name)
         self.error_info[task_name] = error
         if self._headless:
-            self._print_headless(
-                f"[bold red]Error ({self._task_label(task_name)}):[/bold red] {escape(error)}"
-            )
+            # A task's error is often recorded twice: once by the command it
+            # ran, then again by run_added_tasks with extra context appended.
+            # Print only what is new so headless logs don't repeat it.
+            to_print = error
+            if previous and error.startswith(previous):
+                to_print = error[len(previous) :].strip("\n")
+            if to_print.strip():
+                self._print_headless(
+                    f"[bold red]Error ({self._task_label(task_name)}):[/bold red] {escape(to_print)}"
+                )
         if self._live:
             self._live.update(self._build_display())
 
@@ -520,7 +531,7 @@ class MultiTaskProgress:
                         self.set_status(task_id, TaskStatus.FAILED)
                     if not result.success:
                         if result.error:
-                            self.set_error_info(task_id, result.error)
+                            self._record_task_error(task_id, result.error)
                         self._current_task = prev_task
                         main_result = TaskResult(
                             success=False,
@@ -551,6 +562,31 @@ class MultiTaskProgress:
         if not cleanup_failure_is_error and not cleanup_result.success:
             return TaskResult(success=True)
         return cleanup_result
+
+    def _record_task_error(self, task_id: str, error: str) -> None:
+        """Record a failed task's error without repeating a subtask's error.
+
+        A failure usually travels up the task tree unchanged, or with some
+        context appended, so every failed ancestor would otherwise render the
+        same message again in its own panel. When the error starts with one a
+        failed subtask already reported, only the remainder is kept for this
+        task; if nothing remains, no panel is shown for it at all. The full
+        error is still returned to callers by run_added_tasks.
+        """
+        self._full_errors[task_id] = error
+        prefix = ""
+        for other_id, other_error in self._full_errors.items():
+            if (
+                other_id.startswith(f"{task_id}/")
+                and self.statuses.get(other_id)
+                in (TaskStatus.FAILED, TaskStatus.STOPPED)
+                and error.startswith(other_error)
+                and len(other_error) > len(prefix)
+            ):
+                prefix = other_error
+        remainder = error[len(prefix) :].strip("\n") if prefix else error
+        if remainder.strip():
+            self.set_error_info(task_id, remainder)
 
     def _run_cleanup_tasks(self, parent: Optional[str]) -> TaskResult:
         """
