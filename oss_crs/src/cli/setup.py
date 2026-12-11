@@ -314,7 +314,8 @@ class SetupRunner:
         )
 
         # --- Phase 1: LLM proxy configuration ---
-        if not check_only:
+        # It is optional and needs answers that --yes cannot supply.
+        if not check_only and not self.yes:
             self._run_llm_proxy_setup()
             self.console.print("")
 
@@ -533,7 +534,10 @@ def add_setup_command(subparsers) -> None:
         "-y",
         "--yes",
         action="store_true",
-        help="Automatically accept all prompts (non-interactive mode)",
+        help=(
+            "Automatically accept all prompts and skip the optional LLM proxy "
+            "configuration (non-interactive mode)"
+        ),
     )
 
 
