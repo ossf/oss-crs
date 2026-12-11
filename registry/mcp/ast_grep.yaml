@@ -1,0 +1,5 @@
+name: ast_grep
+image: oss-crs-mcp/ast-grep:latest
+url: http://ast_grep:3101/sse
+transport: sse
+requires_source: true
