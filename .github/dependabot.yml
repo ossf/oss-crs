@@ -82,6 +82,15 @@ updates:
       all:
         patterns: ["*"]
 
+  # Python (pip) — ast-grep MCP server container dependencies
+  - package-ecosystem: "pip"
+    directory: "/oss-crs-infra/mcp/ast-grep"
+    schedule:
+      interval: "weekly"
+    groups:
+      all:
+        patterns: ["*"]
+
   # Python (uv) — libCRS dev lockfile. Containers get libCRS via Nix
   # (libCRS/flake.nix), so this only covers the local test environment.
   - package-ecosystem: "pip"

@@ -54,7 +54,9 @@ so servers that drive builds or replays can resolve `builder-sidecar.<crs>` and
 | `command` | No | Image default | List of command arguments overriding the image command. |
 | `requires_build_artifacts` | No | `false` | Mount the owning CRS's base build output read-only at `/OSS_CRS_BUILD_OUT_DIR` and the shared rebuild output directory read-write at `/OSS_CRS_REBUILD_OUT_DIR`. |
 
-For example, an SSE server that reads target source:
+For example, `registry/mcp/ast_grep.yaml` ships a built-in SSE server built from
+`oss-crs-infra/mcp/ast-grep/` during `oss-crs prepare` (exposing `find_code`,
+`find_code_by_rule`, and `dump_syntax_tree` over `/OSS_CRS_TARGET_SOURCE`):
 
 ```yaml
 name: ast_grep
