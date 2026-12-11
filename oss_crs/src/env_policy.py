@@ -36,7 +36,7 @@ def unresolved_env_references(value: object, host_envs: set[str]) -> set[str]:
     for match in ENV_INTERPOLATION_RE.finditer(str(value)):
         env_name = match.group(1) or match.group(3)
         operator = match.group(2)
-        if operator in ("-", ":-"):
+        if operator in ("-", ":-", "+", ":+"):
             continue
         if env_name not in host_envs:
             unresolved.add(env_name)
