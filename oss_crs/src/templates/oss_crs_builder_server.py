@@ -20,6 +20,7 @@ from fastapi import FastAPI, UploadFile, File, Form
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 import hashlib
+import json
 import os
 import queue
 import re
@@ -36,6 +37,7 @@ job_results: dict = {}
 BUILDS_DIR = Path("/builds")
 PREBUILT_OUT_DIR = Path("/OSS_CRS_BUILD_OUT_DIR/build")
 OSS_CRS_PROJ_PATH = Path(os.environ.get("OSS_CRS_PROJ_PATH", "/OSS_CRS_PROJ_PATH"))
+BASE_COMPLETION_MARKER = ".oss-crs-base-complete"
 
 
 def _ignore_build_junk(directory, contents):
@@ -43,10 +45,48 @@ def _ignore_build_junk(directory, contents):
     return [c for c in contents if c in (".git", "src")]
 
 
+def _artifact_digest(directory: Path) -> str | None:
+    """Return a stable digest of regular files below an artifact directory."""
+    hasher = hashlib.sha256()
+    try:
+        files = sorted(
+            path
+            for path in directory.rglob("*")
+            if path.is_file() and path.name != BASE_COMPLETION_MARKER
+        )
+        if not files:
+            return None
+        for path in files:
+            relative = path.relative_to(directory).as_posix().encode()
+            hasher.update(len(relative).to_bytes(8, "big"))
+            hasher.update(relative)
+            with path.open("rb") as artifact:
+                for chunk in iter(lambda: artifact.read(1024 * 1024), b""):
+                    hasher.update(chunk)
+    except (OSError, ValueError):
+        return None
+    return hasher.hexdigest()
+
+
+def _base_out_is_complete(base_out: Path) -> bool:
+    """Check that a base output has a valid completion marker and contents."""
+    marker = base_out / BASE_COMPLETION_MARKER
+    if not base_out.is_dir() or not marker.is_file():
+        return False
+    try:
+        expected = json.loads(marker.read_text())[
+            "artifact_digest"
+        ]
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+    actual = _artifact_digest(base_out)
+    return bool(actual and actual == expected)
+
+
 def _seed_base_out_if_needed() -> tuple[bool, str]:
-    """Create /builds/base/out from prebuilt incremental build artifacts."""
+    """Create /builds/base/out atomically from prebuilt incremental artifacts."""
     base_out = BUILDS_DIR / "base" / "out"
-    if base_out.exists():
+    if _base_out_is_complete(base_out):
         return True, f"Base build artifacts already exist: {base_out}"
     if not PREBUILT_OUT_DIR.exists():
         return False, f"Prebuilt output path is missing: {PREBUILT_OUT_DIR}"
@@ -57,10 +97,25 @@ def _seed_base_out_if_needed() -> tuple[bool, str]:
             return False, f"Prebuilt output directory is empty: {PREBUILT_OUT_DIR}"
     except Exception as exc:
         return False, f"Failed to inspect prebuilt output directory: {exc}"
+    source_digest = _artifact_digest(PREBUILT_OUT_DIR)
+    if not source_digest:
+        return False, (
+            "Prebuilt output directory has no readable artifacts: "
+            f"{PREBUILT_OUT_DIR}"
+        )
+
     base_out.parent.mkdir(parents=True, exist_ok=True)
+    staging_out = base_out.parent / f".out.seed-{uuid.uuid4().hex}"
     try:
-        shutil.copytree(str(PREBUILT_OUT_DIR), str(base_out), dirs_exist_ok=True)
+        shutil.copytree(str(PREBUILT_OUT_DIR), str(staging_out))
+        (staging_out / BASE_COMPLETION_MARKER).write_text(
+            json.dumps({"artifact_digest": source_digest})
+        )
+        if base_out.exists():
+            shutil.rmtree(base_out)
+        staging_out.rename(base_out)
     except Exception as exc:
+        shutil.rmtree(staging_out, ignore_errors=True)
         return False, f"Failed to copy prebuilt artifacts into {base_out}: {exc}"
     msg = f"Seeded base build artifacts from prebuilt output: {PREBUILT_OUT_DIR}"
     print(msg)
@@ -369,7 +424,7 @@ if __name__ == "__main__":
     # mounted at /OSS_CRS_BUILD_OUT_DIR/build by oss-crs compose.
     # This avoids relying on startup compile side effects to populate /out.
     base_out = BUILDS_DIR / "base" / "out"
-    if not base_out.exists():
+    if not _base_out_is_complete(base_out):
         seeded, reason = _seed_base_out_if_needed()
         if not seeded:
             raise RuntimeError(
