@@ -19,10 +19,10 @@ coexist and be tested independently.
 from fastapi import FastAPI, UploadFile, File, Form
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
-import hashlib
 import os
 import queue
 import re
+import secrets
 import shutil
 import subprocess
 import threading
@@ -91,13 +91,8 @@ def health():
 # POST /build — apply patch + compile
 # ---------------------------------------------------------------------------
 def _make_build_id(patch_content: bytes) -> str:
-    """Deterministic build ID from project + sanitizer + patch content."""
-    project = os.environ.get("PROJECT_NAME", "unknown")
-    sanitizer = os.environ.get("SANITIZER", "unknown")
-    hasher = hashlib.sha256()
-    hasher.update(f"{project}:{sanitizer}:".encode())
-    hasher.update(patch_content)
-    return hasher.hexdigest()[:12]
+    """Create an unguessable capability used to access a build's artifacts."""
+    return secrets.token_hex(32)
 
 
 @app.post("/build", response_model=JobSubmitResponse)
@@ -157,7 +152,7 @@ async def submit_run_pov(
             content={"error": f"Build {build_id} not found. Call /build first."},
         )
 
-    job_id = uuid.uuid4().hex[:12]
+    job_id = uuid.uuid4().hex
     req_dir, resp_dir = _make_job_dirs(job_id)
 
     (req_dir / "pov.bin").write_bytes(await pov.read())
@@ -190,7 +185,7 @@ async def submit_run_test(
             content={"error": f"Build {build_id} not found. Call /build first."},
         )
 
-    job_id = uuid.uuid4().hex[:12]
+    job_id = uuid.uuid4().hex
     req_dir, resp_dir = _make_job_dirs(job_id)
 
     (req_dir / "build_id").write_text(build_id)
