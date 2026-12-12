@@ -36,7 +36,14 @@ def unresolved_env_references(value: object, host_envs: set[str]) -> set[str]:
     for match in ENV_INTERPOLATION_RE.finditer(str(value)):
         env_name = match.group(1) or match.group(3)
         operator = match.group(2)
-        if operator in ("-", ":-"):
+        if operator in ("-", ":-", "+", ":+"):
+            # The default (or alternate) text of an optional reference is only
+            # expanded when the reference itself is missing or set, but the
+            # variables it names still have to resolve at that point. Scan the
+            # operator payload so `${TOKEN:-$FALLBACK}` does not pass as
+            # resolved while FALLBACK is absent from the host environment.
+            payload = match.group(0).split(operator, 1)[1][:-1]
+            unresolved |= unresolved_env_references(payload, host_envs)
             continue
         if env_name not in host_envs:
             unresolved.add(env_name)

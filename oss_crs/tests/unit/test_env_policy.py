@@ -31,6 +31,23 @@ def test_additional_env_value_resolution_reports_unset_references() -> None:
     }
 
 
+def test_optional_reference_scans_its_default_for_unset_variables() -> None:
+    """A fallback default still has to resolve when the fallback is used."""
+    host_envs = {"SET_TOKEN"}
+
+    assert unresolved_env_references("${MISSING_TOKEN:-$FALLBACK_TOKEN}", host_envs) == {
+        "FALLBACK_TOKEN"
+    }
+    assert unresolved_env_references("${MISSING_TOKEN:-$SET_TOKEN}", host_envs) == set()
+    assert unresolved_env_references("${MISSING_TOKEN:-plain-default}", host_envs) == set()
+    # Nested defaults recurse.
+    assert unresolved_env_references("${A:-${B:-$DEEP_TOKEN}}", host_envs) == {
+        "DEEP_TOKEN"
+    }
+    # A default that names nothing unresolved stays resolved.
+    assert additional_env_value_is_resolved("${MISSING_TOKEN:-$SET_TOKEN}", host_envs)
+
+
 def test_build_target_env_compose_overrides_build_step_and_system_wins() -> None:
     plan = build_target_builder_env(
         target_env={
