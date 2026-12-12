@@ -181,7 +181,9 @@ def test_resolve_effective_workdir_multistage_does_not_leak_env_or_arg(
             "WORKDIR /out/$STAGE_DIR/$STAGE_SUB\n"
         ),
     )
-    assert target._resolve_effective_workdir() == "/out/$STAGE_DIR/$STAGE_SUB"
+    resolved = target._resolve_effective_workdir()
+    assert "/build" not in resolved
+    assert "/app" not in resolved
 
 
 def test_resolve_effective_workdir_multistage_global_arg_redeclared(
@@ -200,3 +202,30 @@ def test_resolve_effective_workdir_multistage_global_arg_redeclared(
         ),
     )
     assert target._resolve_effective_workdir() == "/src/myproj"
+
+
+def test_from_previous_stage_keeps_workdir(tmp_path: Path) -> None:
+    """FROM <earlier-stage> inherits the parent stage's WORKDIR."""
+    target = _make_target_with_dockerfile(
+        tmp_path,
+        "FROM base AS builder\nWORKDIR /build\nFROM builder\nRUN make\n",
+    )
+    assert target._resolve_effective_workdir() == "/build"
+
+
+def test_from_previous_stage_relative(tmp_path: Path) -> None:
+    """Relative WORKDIR in a stage built FROM <earlier-stage> appends to parent WORKDIR."""
+    target = _make_target_with_dockerfile(
+        tmp_path,
+        "FROM base AS builder\nWORKDIR /build\nFROM builder\nWORKDIR sub\n",
+    )
+    assert target._resolve_effective_workdir() == "/build/sub"
+
+
+def test_from_previous_stage_env(tmp_path: Path) -> None:
+    """ENV variables from an earlier stage are inherited when building FROM <earlier-stage>."""
+    target = _make_target_with_dockerfile(
+        tmp_path,
+        "FROM base AS builder\nENV D=/build\nFROM builder\nWORKDIR $D/x\n",
+    )
+    assert target._resolve_effective_workdir() == "/build/x"

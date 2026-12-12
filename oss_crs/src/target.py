@@ -665,6 +665,8 @@ class Target:
         current = src_root
         workdir_seen = False
         in_stage = False
+        current_stage_name: str | None = None
+        stage_states: dict[str, tuple[str, bool, dict[str, str]]] = {}
         global_args: dict[str, str] = {}
         env_vars: dict[str, str] = {"SRC": src_root}
 
@@ -674,11 +676,34 @@ class Target:
                 if not line or line.startswith("#"):
                     continue
 
-                if re.match(r"(?i)^FROM\s+", line):
+                from_match = re.match(r"(?i)^FROM\s+(.+)$", line)
+                if from_match:
+                    if in_stage and current_stage_name is not None:
+                        stage_states[current_stage_name] = (
+                            current,
+                            workdir_seen,
+                            dict(env_vars),
+                        )
+                    tokens = from_match.group(1).split()
+                    # Skip optional --platform=... flag(s) before the image/stage name
+                    idx = 0
+                    while idx < len(tokens) and tokens[idx].startswith("--"):
+                        idx += 1
+                    base_ref = tokens[idx].lower() if idx < len(tokens) else ""
+                    current_stage_name = None
+                    if idx + 2 < len(tokens) and tokens[idx + 1].upper() == "AS":
+                        current_stage_name = tokens[idx + 2].lower()
+
                     in_stage = True
-                    current = src_root
-                    workdir_seen = False
-                    env_vars = {"SRC": src_root}
+                    if base_ref in stage_states:
+                        saved_current, saved_seen, saved_env = stage_states[base_ref]
+                        current = saved_current
+                        workdir_seen = saved_seen
+                        env_vars = dict(saved_env)
+                    else:
+                        current = src_root
+                        workdir_seen = False
+                        env_vars = {"SRC": src_root}
                     continue
 
                 env_match = re.match(r"(?i)^ENV\s+(.+)$", line)
