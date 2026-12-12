@@ -16,13 +16,14 @@ saved per job ID at /builds/{job_id}/out/ so multiple builds can
 coexist and be tested independently.
 """
 
-from fastapi import FastAPI, UploadFile, File, Form
+from fastapi import FastAPI, UploadFile, File, Form, Header, HTTPException
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 import hashlib
 import os
 import queue
 import re
+import secrets
 import shutil
 import subprocess
 import threading
@@ -36,6 +37,19 @@ job_results: dict = {}
 BUILDS_DIR = Path("/builds")
 PREBUILT_OUT_DIR = Path("/OSS_CRS_BUILD_OUT_DIR/build")
 OSS_CRS_PROJ_PATH = Path(os.environ.get("OSS_CRS_PROJ_PATH", "/OSS_CRS_PROJ_PATH"))
+_BUILDER_AUTH_TOKEN = os.environ.get("BUILDER_AUTH_TOKEN", "")
+
+
+def _require_builder_auth(authorization: str | None) -> None:
+    """Require the compose-run bearer token for job submission and polling."""
+    expected = _BUILDER_AUTH_TOKEN
+    if (
+        not expected
+        or not authorization
+        or not authorization.startswith("Bearer ")
+        or not secrets.compare_digest(authorization[7:], expected)
+    ):
+        raise HTTPException(status_code=401, detail="Authentication required")
 
 
 def _ignore_build_junk(directory, contents):
@@ -101,7 +115,11 @@ def _make_build_id(patch_content: bytes) -> str:
 
 
 @app.post("/build", response_model=JobSubmitResponse)
-async def submit_build(patch: UploadFile = File(...)):
+async def submit_build(
+    patch: UploadFile = File(...),
+    authorization: str | None = Header(default=None),
+):
+    _require_builder_auth(authorization)
     patch_content = await patch.read()
     job_id = _make_build_id(patch_content)
 

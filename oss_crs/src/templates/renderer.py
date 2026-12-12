@@ -475,6 +475,8 @@ def render_run_crs_compose_docker_compose(
     litellm_spend_report_dir = str(Path(litellm_spend_report_path).parent)
 
     context = {
+        "builder_auth_token": os.environ.get("OSS_CRS_BUILDER_AUTH_TOKEN")
+        or generate_random_key(32),
         "libCRS_path": str(LIBCRS_PATH),
         "crs_compose_name": crs_compose_name,
         "crs_list": crs_compose.crs_list,
@@ -599,6 +601,9 @@ def render_run_crs_compose_docker_compose(
                 scope=f"{crs.name}:run:{module_name}",
             )
             module_envs[service_name] = env_plan.effective_env
+            module_envs[service_name]["BUILDER_AUTH_TOKEN"] = context[
+                "builder_auth_token"
+            ]
             warnings.extend(env_plan.warnings)
     context["module_envs"] = module_envs
 
