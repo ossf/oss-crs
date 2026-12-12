@@ -664,12 +664,21 @@ class Target:
         src_root = "/src"
         current = src_root
         workdir_seen = False
+        in_stage = False
+        global_args: dict[str, str] = {}
         env_vars: dict[str, str] = {"SRC": src_root}
 
         try:
             for raw in dockerfile.read_text(encoding="utf-8").splitlines():
                 line = self._strip_inline_comment(raw).strip()
                 if not line or line.startswith("#"):
+                    continue
+
+                if re.match(r"(?i)^FROM\s+", line):
+                    in_stage = True
+                    current = src_root
+                    workdir_seen = False
+                    env_vars = {"SRC": src_root}
                     continue
 
                 env_match = re.match(r"(?i)^ENV\s+(.+)$", line)
@@ -695,10 +704,17 @@ class Target:
                 if arg_match:
                     key = arg_match.group(1)
                     value = arg_match.group(2)
-                    if value is not None:
+                    if not in_stage:
+                        if value is not None:
+                            global_args[key] = self._expand_docker_vars(
+                                value.strip(), global_args
+                            )
+                    elif value is not None:
                         env_vars[key] = self._expand_docker_vars(
                             value.strip(), env_vars
                         )
+                    elif key in global_args:
+                        env_vars[key] = global_args[key]
                     continue
 
                 match = re.match(r"(?i)^WORKDIR\s+(.+)$", line)

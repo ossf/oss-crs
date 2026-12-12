@@ -136,33 +136,67 @@ def test_resolve_effective_workdir_missing_dockerfile_defaults_to_src(
 def test_resolve_effective_workdir_multistage_last_stage_wins(
     tmp_path: Path,
 ) -> None:
-    """In multi-stage builds, WORKDIR from the last stage should be used.
-
-    Note: the current parser does NOT reset state on FROM boundaries,
-    so this test documents the current behavior (which may be wrong for
-    some multi-stage patterns).
-    """
+    """In multi-stage builds, WORKDIR from the last stage should be used."""
     target = _make_target_with_dockerfile(
         tmp_path,
         "FROM ubuntu AS builder\nWORKDIR /build\nFROM base\nWORKDIR /src/proj\n",
     )
-    # Last WORKDIR is /src/proj — parser returns it correctly
     assert target._resolve_effective_workdir() == "/src/proj"
 
 
 def test_resolve_effective_workdir_multistage_no_workdir_in_final_stage(
     tmp_path: Path,
 ) -> None:
-    """Multi-stage: no WORKDIR in final stage inherits from earlier stage (current parser behavior).
-
-    Known limitation: the parser does not reset on FROM, so it returns
-    the WORKDIR from the earlier stage rather than defaulting to /.
-    This test documents the current behavior.
-    """
+    """Multi-stage: no WORKDIR in final stage resets to /src instead of leaking."""
     target = _make_target_with_dockerfile(
         tmp_path,
         "FROM ubuntu AS builder\nWORKDIR /build\nFROM base\nRUN echo ok\n",
     )
-    # Current behavior: returns /build (leaked from builder stage)
-    # Correct Docker behavior would be /src (default for oss-fuzz base)
-    assert target._resolve_effective_workdir() == "/build"
+    assert target._resolve_effective_workdir() == "/src"
+
+
+def test_resolve_effective_workdir_multistage_relative_workdir_resets_to_src(
+    tmp_path: Path,
+) -> None:
+    """Relative WORKDIR in final stage resolves from /src, not prior stage WORKDIR."""
+    target = _make_target_with_dockerfile(
+        tmp_path,
+        "FROM ubuntu AS builder\nWORKDIR /build\nFROM base\nWORKDIR sub\n",
+    )
+    assert target._resolve_effective_workdir() == "/src/sub"
+
+
+def test_resolve_effective_workdir_multistage_does_not_leak_env_or_arg(
+    tmp_path: Path,
+) -> None:
+    """Stage-scoped ENV and ARG values must not leak across FROM boundaries."""
+    target = _make_target_with_dockerfile(
+        tmp_path,
+        (
+            "FROM ubuntu AS builder\n"
+            "ENV STAGE_DIR=/build\n"
+            "ARG STAGE_SUB=app\n"
+            "WORKDIR $STAGE_DIR/$STAGE_SUB\n"
+            "FROM base\n"
+            "WORKDIR /out/$STAGE_DIR/$STAGE_SUB\n"
+        ),
+    )
+    assert target._resolve_effective_workdir() == "/out/$STAGE_DIR/$STAGE_SUB"
+
+
+def test_resolve_effective_workdir_multistage_global_arg_redeclared(
+    tmp_path: Path,
+) -> None:
+    """Global ARG defaults declared before the first FROM are available when re-declared."""
+    target = _make_target_with_dockerfile(
+        tmp_path,
+        (
+            "ARG PROJ=myproj\n"
+            "FROM ubuntu AS builder\n"
+            "WORKDIR /build\n"
+            "FROM base\n"
+            "ARG PROJ\n"
+            "WORKDIR /src/$PROJ\n"
+        ),
+    )
+    assert target._resolve_effective_workdir() == "/src/myproj"
