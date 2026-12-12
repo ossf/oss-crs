@@ -35,15 +35,28 @@ def test_optional_reference_scans_its_default_for_unset_variables() -> None:
     """A fallback default still has to resolve when the fallback is used."""
     host_envs = {"SET_TOKEN"}
 
-    assert unresolved_env_references("${MISSING_TOKEN:-$FALLBACK_TOKEN}", host_envs) == {
-        "FALLBACK_TOKEN"
-    }
+    assert unresolved_env_references(
+        "${MISSING_TOKEN:-$FALLBACK_TOKEN}", host_envs
+    ) == {"FALLBACK_TOKEN"}
     assert unresolved_env_references("${MISSING_TOKEN:-$SET_TOKEN}", host_envs) == set()
-    assert unresolved_env_references("${MISSING_TOKEN:-plain-default}", host_envs) == set()
-    # Nested defaults recurse.
+    assert (
+        unresolved_env_references("${MISSING_TOKEN:-plain-default}", host_envs) == set()
+    )
+    # Nested defaults recurse, bare and braced.
     assert unresolved_env_references("${A:-${B:-$DEEP_TOKEN}}", host_envs) == {
         "DEEP_TOKEN"
     }
+    assert unresolved_env_references(
+        "${MISSING_TOKEN:-${FALLBACK_TOKEN}}", host_envs
+    ) == {"FALLBACK_TOKEN"}
+    assert unresolved_env_references("${A:-${B:-${DEEP_TOKEN}}}", host_envs) == {
+        "DEEP_TOKEN"
+    }
+    assert (
+        unresolved_env_references("${MISSING_TOKEN:-${SET_TOKEN}}", host_envs) == set()
+    )
+    # An unterminated reference is left alone rather than guessed at.
+    assert unresolved_env_references("${MISSING_TOKEN", host_envs) == set()
     # A default that names nothing unresolved stays resolved.
     assert additional_env_value_is_resolved("${MISSING_TOKEN:-$SET_TOKEN}", host_envs)
 
