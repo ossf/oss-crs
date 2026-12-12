@@ -310,6 +310,7 @@ services:
       - {{ work_dir.get_log_dir(crs.name, target, run_id, sanitizer) }}:/sidecar-logs/{{ crs.name }}:rw
 {%- endfor %}
     environment:
+      - BUILDER_AUTH_TOKEN={{ builder_auth_token }}
       - REBUILD_OUT_DIR=/rebuild_out
       - HOST_REBUILD_OUT_DIR={{ rebuild_out_dir }}
       - SIDECAR_LOG_DIR=/sidecar-logs
@@ -404,6 +405,7 @@ services:
     environment:
       - OSS_CRS_NAME={{ item.crs_name }}
       - BUILDER_MODULE=builder-sidecar
+      - BUILDER_AUTH_TOKEN={{ builder_auth_token }}
       - RUNNER_MODULE=runner-sidecar
 {%- if item.server.command %}
     command: {{ item.server.command | tojson }}

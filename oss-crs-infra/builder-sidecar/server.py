@@ -22,7 +22,7 @@ Environment variables:
     MAX_PARALLEL_JOBS       - Thread pool size (default: "4")
 """
 
-from fastapi import FastAPI, UploadFile, File, Form, HTTPException
+from fastapi import FastAPI, UploadFile, File, Form, Header, HTTPException
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 import copy
@@ -30,6 +30,7 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -48,6 +49,19 @@ app = FastAPI(
 )
 
 _SAFE_PATH_COMPONENT_RE = re.compile(r"^[A-Za-z0-9_.-]{1,128}$")
+_BUILDER_AUTH_TOKEN = os.environ.get("BUILDER_AUTH_TOKEN", "")
+
+
+def _require_builder_auth(authorization: str | None) -> None:
+    """Require the compose-run bearer token for job submission and polling."""
+    expected = _BUILDER_AUTH_TOKEN
+    if (
+        not expected
+        or not authorization
+        or not authorization.startswith("Bearer ")
+        or not secrets.compare_digest(authorization[7:], expected)
+    ):
+        raise HTTPException(status_code=401, detail="Authentication required")
 
 
 class BuildResult(BaseModel):
@@ -217,11 +231,13 @@ async def submit_build(
     rebuild_id: int = Form(None),
     cpuset: str = Form(""),
     mem_limit: str = Form(""),
+    authorization: str | None = Header(default=None),
 ):
     """Submit a rebuild job. rebuild_id auto-increments if not provided.
 
     At least one of patch (target-source diff) or fuzz_proj_patch must be supplied.
     """
+    _require_builder_auth(authorization)
     _validate_path_component(crs_name, "crs_name")
     patch_content = await patch.read() if patch else b""
     fuzz_proj_patch_content = await fuzz_proj_patch.read() if fuzz_proj_patch else b""
@@ -266,7 +282,8 @@ async def submit_build(
 
 
 @app.get("/status/{job_id}")
-def get_job_status(job_id: str):
+def get_job_status(job_id: str, authorization: str | None = Header(default=None)):
+    _require_builder_auth(authorization)
     result = job_results.get(job_id)
     if result is None:
         return JSONResponse(
@@ -288,11 +305,13 @@ async def run_test(
     rebuild_id: int = Form(None),
     cpuset: str = Form(""),
     mem_limit: str = Form(""),
+    authorization: str | None = Header(default=None),
 ):
     """Submit a test job. Uses PROJECT_BASE_IMAGE.
 
     At least one of patch (target-source diff) or fuzz_proj_patch must be supplied.
     """
+    _require_builder_auth(authorization)
     _validate_path_component(crs_name, "crs_name")
     patch_content = await patch.read() if patch else b""
     fuzz_proj_patch_content = await fuzz_proj_patch.read() if fuzz_proj_patch else b""

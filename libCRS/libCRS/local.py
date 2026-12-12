@@ -253,11 +253,14 @@ class LocalCRSUtils(CRSUtils):
             return None
 
         service_url = self._get_service_url(builder)
+        auth_token = os.environ.get("BUILDER_AUTH_TOKEN")
+        headers = {"Authorization": f"Bearer {auth_token}"} if auth_token else {}
         try:
             resp = http_requests.post(
                 f"{service_url}{endpoint}",
                 files=files,
                 data=data or {},
+                headers=headers,
                 timeout=30,
             )
             resp.raise_for_status()
@@ -283,6 +286,7 @@ class LocalCRSUtils(CRSUtils):
             try:
                 resp = http_requests.get(
                     f"{service_url}/status/{job_id}",
+                    headers=headers,
                     timeout=10,
                 )
             except (http_requests.ConnectionError, http_requests.Timeout) as e:
