@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 from dataclasses import dataclass
 import re
-from typing import Mapping
+from typing import Iterator, Mapping
 
 from .ca_certs import ca_env
 from .env_schema import (
@@ -19,9 +19,8 @@ OSS_FUZZ_TARGET_ENV = {
     "FUZZING_LANGUAGE": "language",
 }
 
-ENV_INTERPOLATION_RE = re.compile(
-    r"(?<!\$)\$(?:\{([A-Za-z_][A-Za-z0-9_]*)(?:(:?[-?+])[^}]*)?\}|([A-Za-z_][A-Za-z0-9_]*))"
-)
+ENV_BRACED_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)(?:(:?[-?+])(.*))?\Z", re.S)
+ENV_BARE_RE = re.compile(r"\$([A-Za-z_][A-Za-z0-9_]*)")
 
 
 @dataclass
@@ -30,16 +29,63 @@ class EnvPlan:
     warnings: list[str]
 
 
+def _scan_references(text: str) -> Iterator[tuple[str, str | None, str]]:
+    """Yield (name, operator, payload) for every shell reference in text.
+
+    Braces are counted rather than matched with a single regex, so a default
+    may itself contain a braced reference: `${A:-${B}}`. An escaped `$$` is
+    skipped, and a reference that is never closed is left alone.
+    """
+    index = 0
+    length = len(text)
+    while index < length:
+        if text[index] != "$" or (index > 0 and text[index - 1] == "$"):
+            index += 1
+            continue
+        if index + 1 < length and text[index + 1] == "{":
+            depth = 0
+            cursor = index + 1
+            while cursor < length:
+                if text[cursor] == "{":
+                    depth += 1
+                elif text[cursor] == "}":
+                    depth -= 1
+                    if depth == 0:
+                        break
+                cursor += 1
+            if cursor >= length:
+                index += 1
+                continue
+            match = ENV_BRACED_RE.match(text[index + 2 : cursor])
+            if match:
+                yield match.group(1), match.group(2), match.group(3) or ""
+            index = cursor + 1
+            continue
+        match = ENV_BARE_RE.match(text, index)
+        if match:
+            yield match.group(1), None, ""
+            index = match.end()
+            continue
+        index += 1
+
+
 def unresolved_env_references(value: object, host_envs: set[str]) -> set[str]:
     """Return host env names referenced by value that are not available now."""
     unresolved: set[str] = set()
-    for match in ENV_INTERPOLATION_RE.finditer(str(value)):
-        env_name = match.group(1) or match.group(3)
-        operator = match.group(2)
-        if operator in ("-", ":-"):
-            continue
-        if env_name not in host_envs:
-            unresolved.add(env_name)
+    pending = [str(value)]
+    while pending:
+        for env_name, operator, payload in _scan_references(pending.pop()):
+            if operator in ("-", ":-", "+", ":+"):
+                # The default (or alternate) text of an optional reference is
+                # only expanded when the reference itself is missing or set,
+                # but the variables it names still have to resolve at that
+                # point. Scan it so `${TOKEN:-$FALLBACK}` does not pass as
+                # resolved while FALLBACK is absent from the host environment.
+                if payload:
+                    pending.append(payload)
+                continue
+            if env_name not in host_envs:
+                unresolved.add(env_name)
     return unresolved
 
 
