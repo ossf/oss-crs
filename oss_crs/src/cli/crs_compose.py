@@ -7,6 +7,7 @@ import signal
 import argparse
 from pathlib import Path
 from dotenv import load_dotenv
+import shtab
 from ..crs_compose import ArtifactInput, CRSCompose, RUN_ARTIFACT_INPUT_SPECS
 from ..config.crs_compose import CRSComposeConfig
 from ..target import Target
@@ -28,19 +29,31 @@ DEPRECATED_FLAGS = {
 }
 
 
+def _available_examples() -> list[str]:
+    """Return sorted list of example directories that contain a compose.yaml."""
+    example_dir = Path(__file__).resolve().parents[3] / "example"
+    if not example_dir.is_dir():
+        return []
+    return sorted(
+        d.name
+        for d in example_dir.iterdir()
+        if d.is_dir() and (d / "compose.yaml").exists()
+    )
+
+
 def add_common_arguments(parser):
     parser.add_argument(
         "--compose-file",
         type=Path,
         required=True,
         help="Path to the CRS Compose file",
-    )
+    ).complete = shtab.FILE
     parser.add_argument(
         "--work-dir",
         type=Path,
         default=DEFAULT_WORK_DIR,
         help="Working directory for CRS Compose operations",
-    )
+    ).complete = shtab.DIRECTORY
     parser.add_argument(
         "--offline",
         required=False,
@@ -57,7 +70,7 @@ def add_common_arguments(parser):
             "whose certificate chains to an internal CA. Overrides "
             "extra_ca_certs in the compose file and $OSS_CRS_EXTRA_CA_CERTS"
         ),
-    )
+    ).complete = shtab.FILE
 
 
 def add_target_arguments(parser, *, require_fuzz_proj: bool = True):
@@ -73,7 +86,7 @@ def add_target_arguments(parser, *, require_fuzz_proj: bool = True):
             "(contains Dockerfile/build.sh; project.yaml optional). "
             "--target-path and --target-proj-path are kept as compatibility aliases."
         ),
-    )
+    ).complete = shtab.DIRECTORY
     parser.add_argument(
         "--target-source-path",
         dest="target_repo_path",
@@ -84,7 +97,7 @@ def add_target_arguments(parser, *, require_fuzz_proj: bool = True):
             "When set, oss-crs overlays this source into the effective target "
             "source path resolved from Dockerfile WORKDIR."
         ),
-    )
+    ).complete = shtab.DIRECTORY
 
 
 def _dest_for_flag(flag: str) -> str:
@@ -104,7 +117,7 @@ def add_artifact_input_arguments(parser, specs) -> None:
                     f"Single {spec.name} file to pre-populate into "
                     f"FETCH_DIR/{spec.dest_dir_name} before containers start"
                 ),
-            )
+            ).complete = shtab.FILE
         if spec.allow_dir and spec.dir_flag:
             parser.add_argument(
                 f"--{spec.dir_flag}",
@@ -116,7 +129,7 @@ def add_artifact_input_arguments(parser, specs) -> None:
                     f"Directory containing {spec.name} files to pre-populate "
                     f"into FETCH_DIR/{spec.dest_dir_name} before containers start"
                 ),
-            )
+            ).complete = shtab.DIRECTORY
 
 
 def collect_artifact_inputs_from_args(args, specs) -> dict[str, ArtifactInput]:
@@ -149,7 +162,7 @@ def add_target_resolution_arguments(parser, *, require_fuzz_proj: bool = True):
             "(contains Dockerfile/build.sh; project.yaml optional). "
             "--target-path and --target-proj-path are kept as compatibility aliases."
         ),
-    )
+    ).complete = shtab.DIRECTORY
     parser.add_argument(
         "--target-source-path",
         dest="target_repo_path",
@@ -160,7 +173,7 @@ def add_target_resolution_arguments(parser, *, require_fuzz_proj: bool = True):
             "When set, oss-crs overlays this source into the effective target "
             "source path resolved from Dockerfile WORKDIR."
         ),
-    )
+    ).complete = shtab.DIRECTORY
 
 
 def add_prepare_command(subparsers):
@@ -205,7 +218,7 @@ def add_build_target_command(subparsers):
         type=Path,
         default=None,
         help="Diff file for directed build analysis, mounted into build-target containers.",
-    )
+    ).complete = shtab.FILE
     add_artifact_input_arguments(
         build_target,
         [spec for spec in RUN_ARTIFACT_INPUT_SPECS if spec.name == "bug-candidate"],
@@ -269,7 +282,7 @@ def add_run_command(subparsers):
         type=Path,
         default=None,
         help="Diff file for delta-mode analysis, pre-populated into FETCH_DIR before containers start. Accessible via: libCRS fetch diff <local_path>",
-    )
+    ).complete = shtab.FILE
     run.add_argument(
         "--forward-artifacts",
         type=str,
@@ -391,7 +404,7 @@ def add_archive_command(subparsers):
         type=str,
         required=True,
         help="Output path for the tarball (e.g. results.tar.gz).",
-    )
+    ).complete = shtab.FILE
     archive.add_argument(
         "--all",
         dest="include_all",
@@ -564,7 +577,7 @@ def add_export_command(subparsers):
         type=str,
         required=True,
         help="Output path for the bundle (e.g. prepared.tar).",
-    )
+    ).complete = shtab.FILE
 
 
 def add_import_command(subparsers):
@@ -578,13 +591,13 @@ def add_import_command(subparsers):
         type=str,
         required=True,
         help="Path to the bundle produced by 'export' (e.g. prepared.tar).",
-    )
+    ).complete = shtab.FILE
     import_parser.add_argument(
         "--work-dir",
         type=Path,
         default=DEFAULT_WORK_DIR,
         help="Working directory for CRS Compose operations",
-    )
+    ).complete = shtab.DIRECTORY
 
 
 def add_gen_compose_command(subparsers):
@@ -596,6 +609,7 @@ def add_gen_compose_command(subparsers):
         "--example",
         type=str,
         required=True,
+        choices=_available_examples(),
         help="Example name (resolves to example/<name>/compose.yaml)",
     )
     gen_compose.add_argument(
@@ -635,7 +649,7 @@ def add_gen_compose_command(subparsers):
         type=Path,
         required=True,
         help="Path to write the generated compose file",
-    )
+    ).complete = shtab.FILE
 
 
 def _resolve_source_only(args, crs_compose) -> bool:
@@ -867,9 +881,35 @@ def _sigterm_handler(signum, frame):
     raise KeyboardInterrupt("SIGTERM received")
 
 
+def add_completion_command(subparsers) -> None:
+    """Register the `completion` subcommand for shell completion generation."""
+    completion = subparsers.add_parser(
+        "completion", help="Generate shell completion scripts"
+    )
+    completion.add_argument(
+        "shell",
+        choices=["bash", "zsh", "fish"],
+        help="Shell to generate completions for",
+    )
+
+
+def _handle_completion(parser: argparse.ArgumentParser, args) -> bool:
+    """Generate and print shell completion script for the given shell."""
+    shell = args.shell
+    try:
+        script = shtab.complete(parser, shell=shell)
+    except Exception as exc:  # pragma: no cover - defensive
+        print(
+            f"Error: failed to generate completions for {shell}: {exc}",
+            file=sys.stderr,
+        )
+        return False
+    print(script)
+    return True
+
+
 def cli() -> bool | int:
     signal.signal(signal.SIGTERM, _sigterm_handler)
-    load_dotenv()
     parser = argparse.ArgumentParser(
         prog="oss-crs", description="OSS-CRS: Cyber Reasoning System orchestration CLI"
     )
@@ -889,10 +929,17 @@ def cli() -> bool | int:
     add_setup_command(subparsers)
     add_web_ui_command(subparsers)
     add_list_harnesses_command(subparsers, DEFAULT_WORK_DIR)
+    add_completion_command(subparsers)
 
     argv = sys.argv[1:]
     _warn_deprecated_cli_aliases(argv)
     args, unknown_args = parser.parse_known_args(argv)
+
+    # Handle completion before any side effects (load_dotenv, docker, etc.)
+    if args.command == "completion":
+        return _handle_completion(parser, args)
+
+    load_dotenv()
     # The artifacts and archive commands are designed to be called with
     # extra args (e.g. forwarding all run args). Other commands treat
     # unknowns as errors.
