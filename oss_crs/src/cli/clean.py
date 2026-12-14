@@ -7,6 +7,7 @@ from pathlib import Path
 
 import docker
 import docker.errors
+import shtab
 
 from ..constants import (
     OSS_CRS_ALPINE_TAG,
@@ -302,14 +303,14 @@ def add_clean_command(
             required=False,
             default=None,
             help="Path to target project directory (optional, for target-image cleanup)",
-        )
+        ).complete = shtab.DIRECTORY
         parser.add_argument(
             "--target-source-path",
             dest="target_repo_path",
             type=Path,
             required=False,
             help="Optional local source override path",
-        )
+        ).complete = shtab.DIRECTORY
 
     clean = subparsers.add_parser(
         "clean",
@@ -324,13 +325,13 @@ def add_clean_command(
         type=Path,
         required=False,
         help="Path to the CRS Compose file",
-    )
+    ).complete = shtab.FILE
     clean.add_argument(
         "--work-dir",
         type=Path,
         default=(Path(__file__) / "../../../../.oss-crs-workdir").resolve(),
         help="Working directory for CRS Compose operations",
-    )
+    ).complete = shtab.DIRECTORY
     _add_optional_target_args(clean)
     clean_subs = clean.add_subparsers(dest="clean_subcommand")
 

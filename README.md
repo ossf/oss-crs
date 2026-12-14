@@ -170,6 +170,25 @@ uv run oss-crs run \
 
 > **Note:** The `CLAUDE_CODE_OAUTH_TOKEN` in the compose file uses `${CLAUDE_CODE_OAUTH_TOKEN}`, so the value is read from your shell environment or `.env` file at runtime.
 
+## Shell Completion
+
+Generate shell completion scripts with `oss-crs completion`:
+
+```bash
+# Bash
+oss-crs completion bash > ~/.local/share/bash_completion/oss-crs
+echo 'source ~/.local/share/bash_completion/oss-crs' >> ~/.bashrc
+
+# Zsh
+oss-crs completion zsh > ~/.local/share/zsh_completions/_oss-crs
+echo 'fpath=(~/.local/share/zsh_completions $fpath)' >> ~/.zshrc
+
+# Fish
+oss-crs completion fish > ~/.config/fish/completions/oss-crs.fish
+```
+
+Supported shells: `bash`, `zsh`, `fish`. The completion script reflects the live argparse parser, so completions always match the actual CLI (commands, options, file/directory arguments, and `gen-compose --example` names).
+
 ## Build Your Own CRS
 
 OSS-CRS is designed to make CRS development simple. Follow the [CRS Development Guide](docs/crs-development-guide.md) to package your bug-finding or bug-fixing tool as a CRS. Once integrated, your CRS will:

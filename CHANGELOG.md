@@ -55,6 +55,7 @@ stricter subset of Keep a Changelog).
 - scrutineer to registry/ and example/ (auditing, source-only)
 - `libCRS download-source fuzz-proj <dest>`: copies clean fuzz project
 - `libCRS download-source target-source <dest>`: copies clean target source
+- `oss-crs completion {bash,zsh,fish}`: generates shell completion scripts from the argparse CLI structure. Print the script to stdout and install it per shell (see README for installation instructions). Uses [`shtab`](https://github.com/tqdm/shtab) (MPL-2.0) for generation.
 
 ### Changed
 - Post-run results are now printed outside the Rich UI box so long artifact directory paths are never truncated by panel border wrapping. Directories are only shown when the artifact count is non-zero.

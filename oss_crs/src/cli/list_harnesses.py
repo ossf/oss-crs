@@ -10,6 +10,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import shtab
 from rich.console import Console
 
 from ..env_policy import OSS_FUZZ_TARGET_ENV
@@ -57,13 +58,13 @@ def add_list_harnesses_command(subparsers, default_work_dir: Path) -> None:
         type=Path,
         required=True,
         help="Path to an OSS-Fuzz project directory",
-    )
+    ).complete = shtab.DIRECTORY
     parser.add_argument(
         "--work-dir",
         type=Path,
         default=default_work_dir,
         help="Working directory used to cache compiled harnesses",
-    )
+    ).complete = shtab.DIRECTORY
 
 
 def _read_metadata(path: Path) -> dict[str, Any]:
