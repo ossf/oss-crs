@@ -15,6 +15,7 @@ For a quick introduction and setup instructions, see the [project README](../REA
 | [CRS Development Guide](crs-development-guide.md) | Build or integrate your own CRS into the OSS-CRS framework |
 | [CRS Registry](registry.md) | Browse available CRSs ready to use out of the box |
 | [Videos & Presentations](presentations.md) | Narrated walkthroughs of setup, bug finding and patching, plus conference slides |
+| [Windows (WSL2) FAQ](faq-windows.md) | Run oss-crs from WSL2 with Docker Desktop: setup, resource sizing, reaching a model server on the host |
 
 ## Configuration Reference
 
