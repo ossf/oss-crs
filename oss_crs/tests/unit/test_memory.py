@@ -34,6 +34,10 @@ class TestParseMemory:
             parse_memory("abc")
         with pytest.raises(ValueError):
             parse_memory("8X")
+    @pytest.mark.parametrize("value", ["0G", "0M", "0B", "0.0K", "0.5B"])
+    def test_rejects_non_positive_size(self, value):
+        with pytest.raises(ValueError, match="at least 1 byte"):
+            parse_memory(value)        
 
 
 class TestMemoryToStr:

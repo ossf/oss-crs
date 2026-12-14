@@ -30,7 +30,7 @@ def parse_memory(mem_str: str) -> int:
         Number of bytes as an integer.
 
     Raises:
-        ValueError: If the format is invalid.
+        ValueError: If the format is invalid or the size is not positive.
     """
     mem_str = mem_str.strip()
     match = re.match(r"^(\d+(?:\.\d+)?)\s*([A-Za-z]+)$", mem_str)
@@ -46,7 +46,12 @@ def parse_memory(mem_str: str) -> int:
             f"Unknown memory unit: '{match.group(2)}'. "
             f"Supported units: {', '.join(sorted(set(_UNITS.keys())))}"
         )
-    return int(value * _UNITS[unit])
+    num_bytes = int(value * _UNITS[unit])
+    if num_bytes <= 0:
+        raise ValueError(
+            f"Invalid memory size: '{mem_str}'. Memory must be at least 1 byte"
+        )
+    return num_bytes
 
 
 def memory_to_str(num_bytes: int) -> str:
