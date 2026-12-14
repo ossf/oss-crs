@@ -548,9 +548,10 @@ class MultiTaskProgress:
         # Return the first failure (main task failure takes precedence)
         if not main_result.success:
             return main_result
-        if not cleanup_failure_is_error and not cleanup_result.success:
-            return TaskResult(success=True)
-        return cleanup_result
+        if cleanup_failure_is_error and not cleanup_result.success:
+            return cleanup_result
+        # Keep the main task's interrupted/interrupt_reason (e.g. early exit).
+        return main_result
 
     def _run_cleanup_tasks(self, parent: Optional[str]) -> TaskResult:
         """
