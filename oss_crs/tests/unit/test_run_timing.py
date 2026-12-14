@@ -2,6 +2,8 @@
 """Run outcome, run-window timing and the end-of-run summary (issue #600)."""
 
 import os
+import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -97,6 +99,54 @@ def test_run_window_covers_compose_up() -> None:
     assert window.finished_at is not None
     assert window.started_at.tzinfo is not None
     assert window.started_at <= window.finished_at
+
+
+def test_run_window_ends_at_stop_request() -> None:
+    """A deadline or early exit ends the window when the stop is requested,
+    so the graceful shutdown that follows is not counted."""
+    window = RunWindow()
+    stop_at = time.time() - 20.0
+    result = TaskResult(
+        success=False,
+        interrupted=True,
+        interrupt_reason="timeout",
+        stop_requested_at=stop_at,
+    )
+    _run_env(_FakeProgress(result), window)
+
+    assert window.finished_at is not None
+    assert window.finished_at.timestamp() == pytest.approx(stop_at)
+
+
+def test_run_window_creates_sentinel(tmp_path: Path) -> None:
+    sentinel = tmp_path / "run" / ".run-window-start"
+    window = RunWindow(sentinel=sentinel)
+    _run_env(_FakeProgress(TaskResult(success=True)), window)
+
+    assert sentinel.is_file()
+    assert window.reference_timestamp() == sentinel.stat().st_ctime
+
+
+def test_run_window_reference_falls_back_to_host_clock(tmp_path: Path) -> None:
+    window = RunWindow(sentinel=tmp_path / "missing")
+    assert window.reference_timestamp() is None
+    window.open()  # parent exists, so the sentinel is created
+    (tmp_path / "missing").unlink()
+    assert window.started_at is not None
+    assert window.reference_timestamp() == window.started_at.timestamp()
+
+
+def test_timeout_records_stop_request_time() -> None:
+    progress = MultiTaskProgress(tasks=[], title="test")
+    progress.deadline = time.monotonic() + 0.5
+    before = time.time()
+    ret = progress.run_command_with_streaming_output(
+        [sys.executable, "-c", "import time; time.sleep(30)"]
+    )
+
+    assert ret.interrupt_reason == "timeout"
+    assert ret.stop_requested_at is not None
+    assert before <= ret.stop_requested_at <= time.time()
 
 
 def test_run_window_closes_when_compose_up_raises() -> None:

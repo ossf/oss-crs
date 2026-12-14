@@ -71,6 +71,7 @@ class TaskResult:
         error: Optional[str] = None,
         interrupted: bool = False,
         interrupt_reason: Optional[str] = None,
+        stop_requested_at: Optional[float] = None,
     ):
         self.success = success
         self.output = output
@@ -81,6 +82,10 @@ class TaskResult:
         # Distinguishes a graceful user stop from a timeout — both set
         # ``interrupted`` but mean different things to the run outcome.
         self.interrupt_reason = interrupt_reason
+        # Wall-clock time (time.time()) at which the deadline, early exit or
+        # Ctrl-C asked the process to stop, before the graceful shutdown ran.
+        # None when the process ended on its own.
+        self.stop_requested_at = stop_requested_at
 
 
 class MultiTaskProgress:
@@ -690,6 +695,8 @@ class MultiTaskProgress:
 
             timed_out = threading.Event()
             early_exited = threading.Event()
+            # First stop request wins; set before the graceful shutdown starts.
+            stop_requested: list[float] = []
             timer = None
             early_exit_thread = None
 
@@ -705,6 +712,7 @@ class MultiTaskProgress:
                     return TaskResult(success=False, error=error_msg)
 
                 def _on_timeout():
+                    stop_requested.append(time.time())
                     timed_out.set()
                     # Stop the early exit monitor thread
                     self._early_exit_triggered.set()
@@ -723,6 +731,7 @@ class MultiTaskProgress:
                         return  # Timeout already handled it
                     # Confirm it's a real artifact (not just signaled by timeout)
                     if self._check_early_exit():
+                        stop_requested.append(time.time())
                         early_exited.set()
                         _graceful_terminate(process, timeout=30)
 
@@ -737,6 +746,7 @@ class MultiTaskProgress:
                         process_output(line)
                 process.wait()
             except KeyboardInterrupt:
+                stop_requested.append(time.time())
                 _graceful_terminate(process)
                 error = _tail_output(output_lines, log_hint=self.full_logs_hint)
                 error += "\n\n📝 Process interrupted by user"
@@ -745,6 +755,7 @@ class MultiTaskProgress:
                     error=error,
                     interrupted=True,
                     interrupt_reason="user",
+                    stop_requested_at=stop_requested[0],
                 )
             finally:
                 if timer is not None:
@@ -760,6 +771,7 @@ class MultiTaskProgress:
                     error=error_msg,
                     interrupted=True,
                     interrupt_reason="timeout",
+                    stop_requested_at=stop_requested[0] if stop_requested else None,
                 )
 
             if early_exited.is_set():
@@ -770,6 +782,7 @@ class MultiTaskProgress:
                     output=output,
                     interrupted=True,
                     interrupt_reason="early_exit",
+                    stop_requested_at=stop_requested[0] if stop_requested else None,
                 )
 
             if process.returncode == 0:

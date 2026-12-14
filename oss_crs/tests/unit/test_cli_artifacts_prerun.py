@@ -654,11 +654,66 @@ def test_collect_run_meta_records_run_window_and_outcome(tmp_path) -> None:
     )
 
     assert meta["run"] == {
-        "started_at": "2026-12-07T06:10:00+00:00",
-        "finished_at": "2026-12-07T07:10:00+00:00",
+        "started_at": "2026-12-07T06:10:00.000+00:00",
+        "finished_at": "2026-12-07T07:10:00.000+00:00",
         "duration_seconds": 3600.0,
         "outcome": "timeout",
     }
+
+
+def test_collect_run_meta_keeps_sub_second_timestamps(tmp_path) -> None:
+    """Timestamps carry milliseconds, matching duration_seconds' precision."""
+    run_id, sanitizer = "ms-run-id", "address"
+    compose = _make_meta_compose(tmp_path, run_id)
+    start = datetime(2026, 12, 7, 6, 10, 0, 250000, tzinfo=timezone.utc)
+    window = RunWindow(started_at=start, finished_at=start + timedelta(seconds=2.5))
+
+    meta = CRSCompose._collect_run_meta(
+        compose, _FakeTarget("fuzz_target"), run_id, sanitizer, run_window=window
+    )
+
+    assert meta["run"]["started_at"] == "2026-12-07T06:10:00.250+00:00"
+    assert meta["run"]["finished_at"] == "2026-12-07T06:10:02.750+00:00"
+    assert meta["run"]["duration_seconds"] == 2.5
+
+
+def test_collect_run_meta_measures_from_sentinel_clock(tmp_path, monkeypatch) -> None:
+    """With a skewed filesystem clock, first-artifact times follow the
+    sentinel's ctime, which that same clock stamped, not the host's."""
+    run_id, sanitizer = "skewed-run-id", "address"
+    compose = _make_meta_compose(tmp_path, run_id)
+    host_start = datetime(2026, 12, 7, 6, 10, tzinfo=timezone.utc)
+    fs_start = host_start.timestamp() - 30.0  # filesystem clock 30s behind
+    sentinel = tmp_path / ".run-window-start"
+    sentinel.write_text("")
+    real_stat = Path.stat
+
+    def fake_stat(self, *args, **kwargs):
+        st = real_stat(self, *args, **kwargs)
+        if self == sentinel:
+            return SimpleNamespace(st_ctime=fs_start)
+        return st
+
+    monkeypatch.setattr(Path, "stat", fake_stat)
+    seen = {}
+
+    def fake_ctime(dir_path, not_before=None):
+        seen[dir_path.name] = not_before
+        return fs_start + 12.0 if dir_path.name == "povs" else None
+
+    monkeypatch.setattr(WorkDir, "earliest_data_file_ctime", staticmethod(fake_ctime))
+    window = RunWindow(
+        started_at=host_start,
+        finished_at=host_start + timedelta(minutes=1),
+        sentinel=sentinel,
+    )
+
+    meta = CRSCompose._collect_run_meta(
+        compose, _FakeTarget("fuzz_target"), run_id, sanitizer, run_window=window
+    )
+
+    assert meta["crs"]["crs-a"]["first_artifact_seconds"]["povs"] == 12.0
+    assert seen["povs"] == fs_start - 1.0
 
 
 def test_collect_run_meta_measures_first_artifact_from_run_start(tmp_path) -> None:
@@ -758,8 +813,8 @@ def test_artifacts_reports_run_timing_from_meta_json(tmp_path, capsys) -> None:
         json.dumps(
             {
                 "run": {
-                    "started_at": "2026-12-07T06:10:00+00:00",
-                    "finished_at": "2026-12-07T07:10:00+00:00",
+                    "started_at": "2026-12-07T06:10:00.000+00:00",
+                    "finished_at": "2026-12-07T07:10:00.000+00:00",
                     "duration_seconds": 3600.0,
                     "outcome": "timeout",
                 },
@@ -785,6 +840,31 @@ def test_artifacts_reports_run_timing_from_meta_json(tmp_path, capsys) -> None:
         "povs": 252.4,
         "seeds": 3.1,
     }
+
+
+def test_artifacts_tolerates_malformed_run_block(tmp_path, capsys) -> None:
+    """A bad optional run block drops that block, not the whole meta."""
+    run_id, sanitizer = "bad-run-block-id", "address"
+    meta_path = tmp_path / sanitizer / "runs" / run_id / "meta.json"
+    meta_path.parent.mkdir(parents=True, exist_ok=True)
+    meta_path.write_text(
+        json.dumps(
+            {
+                "run": {"duration_seconds": "not-a-number"},
+                "totals": {"artifacts": {"povs": 2}},
+            }
+        )
+    )
+    compose = _make_compose(tmp_path, resolved_run_id=run_id)
+
+    ok = handle_artifacts(
+        _make_args(run_id, sanitizer=sanitizer), compose, _FakeTarget("fuzz_target")
+    )
+    assert ok is True
+
+    meta = json.loads(capsys.readouterr().out)["meta"]
+    assert "run" not in meta
+    assert meta["totals"]["artifacts"]["povs"] == 2
 
 
 def test_artifacts_loads_meta_json_without_run_block(tmp_path, capsys) -> None:

@@ -186,17 +186,73 @@ def _lifecycle_needed(crs_list) -> bool:
     )
 
 
+# Hidden, so artifact counting and early exit skip it; kept in the run
+# directory, outside every container mount, so no CRS sees or removes it.
+RUN_START_SENTINEL = ".run-window-start"
+
+
 @dataclass
 class RunWindow:
     """Wall-clock bounds of the window in which the CRS containers ran.
 
     Only the "Run CRSs!" step is timed, so build/setup and teardown don't skew
-    comparisons between CRSs. Both ends stay None when the run fails before
-    the containers start.
+    comparisons between CRSs. The window ends when the containers exit on
+    their own or when the deadline, early exit or Ctrl-C asks them to stop,
+    so the graceful shutdown that follows is not counted. Both ends stay None
+    when the run fails before the containers start.
+
+    ``sentinel`` is a file created when the window opens, on the same
+    filesystem as SUBMIT_DIR. Its ctime is stamped by the same clock as the
+    artifacts' ctimes, so first-artifact times stay right when that clock is
+    not the host's (an NFS server, a Docker Desktop VM).
     """
 
     started_at: Optional[datetime] = None
     finished_at: Optional[datetime] = None
+    sentinel: Optional[Path] = None
+
+    def open(self) -> None:
+        """Stamp the start of the window and (re)create the sentinel."""
+        if self.sentinel is not None:
+            try:
+                self.sentinel.parent.mkdir(parents=True, exist_ok=True)
+                # Recreate rather than touch, so a reused run id gets a
+                # fresh ctime on every filesystem.
+                self.sentinel.unlink(missing_ok=True)
+                self.sentinel.touch()
+            except OSError as exc:
+                log_dim(f"Note: Could not create run start marker: {exc}")
+        self.started_at = datetime.now(timezone.utc)
+
+    def close(self, stop_requested_at: Optional[float] = None) -> None:
+        """Stamp the end of the window: the stop request if there was one."""
+        if stop_requested_at is not None:
+            self.finished_at = datetime.fromtimestamp(stop_requested_at, timezone.utc)
+        else:
+            self.finished_at = datetime.now(timezone.utc)
+
+    def reference_timestamp(self) -> Optional[float]:
+        """Start of the window on the clock that stamps SUBMIT_DIR files.
+
+        The sentinel's ctime when it can be read, else the host's start time.
+        """
+        if self.started_at is None:
+            return None
+        host_start = self.started_at.timestamp()
+        if self.sentinel is None:
+            return host_start
+        try:
+            fs_start = self.sentinel.stat().st_ctime
+        except OSError:
+            return host_start
+        skew = fs_start - host_start
+        if abs(skew) > 1.0:
+            log_dim(
+                f"Note: The filesystem clock under the run directory differs "
+                f"from this host's by {skew:+.1f}s; first-artifact times use "
+                f"the filesystem clock."
+            )
+        return fs_start
 
 
 def run_outcome(ret: TaskResult) -> str:
@@ -217,8 +273,10 @@ def _run_info(window: Optional[RunWindow], outcome: Optional[str]) -> dict:
     if started is not None and finished is not None:
         duration = round((finished - started).total_seconds(), 1)
     return {
-        "started_at": started.isoformat(timespec="seconds") if started else None,
-        "finished_at": finished.isoformat(timespec="seconds") if finished else None,
+        "started_at": started.isoformat(timespec="milliseconds") if started else None,
+        "finished_at": (
+            finished.isoformat(timespec="milliseconds") if finished else None
+        ),
         "duration_seconds": duration,
         "outcome": outcome,
     }
@@ -1979,6 +2037,10 @@ class CRSCompose:
                 docker_compose_path = tmp_docker_compose.docker_compose
                 assert project_name is not None
                 assert actual_run_id is not None
+                run_window.sentinel = (
+                    self.work_dir.get_run_dir(actual_run_id, sanitizer)
+                    / RUN_START_SENTINEL
+                )
                 assert docker_compose_path is not None
                 progress.full_logs_hint = str(
                     self.work_dir.get_run_logs_dir(
@@ -2312,12 +2374,17 @@ class CRSCompose:
         target: Target,
         run_id: str,
         sanitizer: str,
-        started_at: Optional[datetime],
+        start: Optional[float],
     ) -> dict[str, Optional[float]]:
         """Seconds from the run start to the first file of each artifact kind.
 
+        ``start`` is the window's start as a timestamp on the clock that
+        stamps SUBMIT_DIR files (see ``RunWindow.reference_timestamp``).
         Keys match ``get_submit_artifact_counts``. A kind with no files from
         this run, or a run that never started, reads None.
+
+        The time is when the file landed in SUBMIT_DIR, which for seeds can
+        trail the moment the fuzzer produced them by the exchange delay.
         """
         submit_dir = self.work_dir.get_submit_dir(
             crs_name, target, run_id, sanitizer, create=False
@@ -2325,11 +2392,12 @@ class CRSCompose:
         result: dict[str, Optional[float]] = {}
         for name in SUBMITTED_ARTIFACT_DIR_NAMES:
             key = name.replace("-", "_")
-            if started_at is None:
+            if start is None:
                 result[key] = None
                 continue
-            start = started_at.timestamp()
             # Allow for filesystem timestamp granularity at the very start.
+            # start and ctime share a clock, so the clamp below only absorbs
+            # that sub-second grace, not clock skew.
             ctime = WorkDir.earliest_data_file_ctime(
                 submit_dir / name, not_before=start - 1.0
             )
@@ -2345,7 +2413,7 @@ class CRSCompose:
         outcome: Optional[str] = None,
     ) -> dict:
         llm_summary = self._read_litellm_spend_summary(run_id, sanitizer)
-        started_at = run_window.started_at if run_window else None
+        start = run_window.reference_timestamp() if run_window else None
 
         totals = {
             # Keys match WorkDir.get_submit_artifact_counts().
@@ -2383,7 +2451,7 @@ class CRSCompose:
             }
 
             first_seconds = self._first_artifact_seconds(
-                crs.name, target, run_id, sanitizer, started_at
+                crs.name, target, run_id, sanitizer, start
             )
 
             crs_meta[crs.name] = {
@@ -2690,11 +2758,12 @@ class CRSCompose:
         docker_compose_path = tmp_docker_compose.docker_compose
         assert docker_compose_path is not None
         window = run_window if run_window is not None else RunWindow()
-        window.started_at = datetime.now(timezone.utc)
+        window.open()
+        ret = None
         try:
             ret = progress.docker_compose_up(project_name, docker_compose_path)
         finally:
-            window.finished_at = datetime.now(timezone.utc)
+            window.close(getattr(ret, "stop_requested_at", None))
         if ret.success:
             return ret
         ret.error = (ret.error or "") + (

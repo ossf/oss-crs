@@ -2,7 +2,7 @@
 import json
 from typing import Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from ..workdir import WorkDir
 from ..target import Target
@@ -155,7 +155,11 @@ class RunMeta(BaseModel):
         # meta.json files written before run timing existed have no "run" block.
         run_raw = raw.get("run")
         if isinstance(run_raw, dict):
-            out.run = MetaRunInfo.model_validate(run_raw)
+            try:
+                out.run = MetaRunInfo.model_validate(run_raw)
+            except ValidationError:
+                # A malformed optional block should not hide the counts.
+                out.run = None
         out.totals = MetaTotals.model_validate(raw.get("totals") or {})
         crs_raw = raw.get("crs")
         if isinstance(crs_raw, dict):
