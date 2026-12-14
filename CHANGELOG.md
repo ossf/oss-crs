@@ -104,6 +104,7 @@ stricter subset of Keep a Changelog).
   `_relative_repo_hint`).
 
 ### Fixed
+- `MultiTaskProgress.run_added_tasks()` no longer drops the main task's `interrupted` and `interrupt_reason` when cleanup succeeds, so a run that exits early now reports it as interrupted instead of a plain success.
 - Auto-generated run and build ids now carry 6 random characters after the timestamp instead of 2 (e.g. `1739819274ab3kq9`), so runs started in the same second no longer have a 1-in-1296 chance of sharing a run directory and Docker Compose project name. Ids passed via `--run-id`/`--build-id` and existing run directories are unaffected.
 - Runner/builder OS mismatch for targets pinned to a newer base image. Fixes glibc symbol mismatch errors
 - Builder and runner sidecar APIs now reject path-like CRS, harness, and
