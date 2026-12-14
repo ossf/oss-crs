@@ -35,6 +35,11 @@ class TestParseMemory:
         with pytest.raises(ValueError):
             parse_memory("8X")
 
+    def test_rejects_zero_and_sub_byte(self):
+        for val in ("0G", "0M", "0B", "0.5B"):
+            with pytest.raises(ValueError, match="Memory must be at least 1 byte"):
+                parse_memory(val)
+
 
 class TestMemoryToStr:
     def test_uses_largest_clean_unit(self):

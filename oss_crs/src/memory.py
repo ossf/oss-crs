@@ -46,7 +46,10 @@ def parse_memory(mem_str: str) -> int:
             f"Unknown memory unit: '{match.group(2)}'. "
             f"Supported units: {', '.join(sorted(set(_UNITS.keys())))}"
         )
-    return int(value * _UNITS[unit])
+    result = int(value * _UNITS[unit])
+    if result <= 0:
+        raise ValueError("Memory must be at least 1 byte")
+    return result
 
 
 def memory_to_str(num_bytes: int) -> str:
