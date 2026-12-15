@@ -1,0 +1,7 @@
+name: internationnaux-chicoutimi-crs-finder
+description: "Chicoutimi CRS Finder (CRC@CSAW 2026)"
+type:
+- bug-finding
+source:
+  url: https://github.com/BahViraL/internationnaux-chicoutimi-crs-finder.git
+  ref: ace12c257c2fbd7386922f67c919ca2f6a97dccd
