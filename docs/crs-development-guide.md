@@ -825,6 +825,7 @@ The operator passes data via `oss-crs run`:
 - `--pov <file>` or `--pov-dir <dir>` — PoV files → `FETCH_DIR/povs/`
 - `--diff <file>` — Reference diff → `FETCH_DIR/diffs/ref.diff`
 - `--seed-dir <dir>` — Seed files → `FETCH_DIR/seeds/`
+- `<harness>_seed_corpus.zip` from the target build output is unpacked into `FETCH_DIR/seeds/` by default, so every CRS starts from the project's OSS-Fuzz corpus. Pass `--no-project-seeds` to start without it.
 - `--report <file>` — Report file → `FETCH_DIR/reports/`
 - `--report-dir <dir>` — Report directory → `FETCH_DIR/reports/`
 - `--patch <file>` — Patch file → `FETCH_DIR/patches/`
@@ -903,6 +904,7 @@ NEW_FILES=$(libCRS fetch pov /my-povs)
 | `--pov`, `--pov-dir` | `pov` | `FETCH_DIR/povs/` |
 | `--diff` | `diff` | `FETCH_DIR/diffs/` |
 | `--seed-dir` | `seed` | `FETCH_DIR/seeds/` |
+| `<harness>_seed_corpus.zip` (default, `--no-project-seeds` to skip) | `seed` | `FETCH_DIR/seeds/` |
 | `--report`, `--report-dir` | `report` | `FETCH_DIR/reports/` |
 | `--patch`, `--patch-dir` | `patch` | `FETCH_DIR/patches/` |
 | `--bug-candidate`, `--bug-candidate-dir` | `bug-candidate` | `FETCH_DIR/bug-candidates/` |

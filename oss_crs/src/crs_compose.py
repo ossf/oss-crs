@@ -6,7 +6,10 @@ import re
 import shutil
 import subprocess
 import sys
-from collections.abc import Sequence
+import tempfile
+import zipfile
+import zlib
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
@@ -100,6 +103,51 @@ FORWARD_ARTIFACT_DIRS: tuple[str, ...] = tuple(
     spec.dest_dir_name for spec in RUN_ARTIFACT_INPUT_SPECS
 )
 PROCESSED_FORWARD_ARTIFACT_DIRS = {"povs", "seeds"}
+
+
+def find_project_seed_corpus(
+    build_output_dirs: Iterable[Path], harness: str
+) -> Path | None:
+    archive_name = f"{harness}_seed_corpus.zip"
+    for output_dir in build_output_dirs:
+        if not output_dir.is_dir():
+            continue
+        for candidate in sorted(output_dir.glob(f"*/{archive_name}")):
+            if candidate.is_file():
+                return candidate
+    return None
+
+
+def unpack_seed_corpus(archive: Path, dest_dir: Path) -> tuple[int, int]:
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    added = skipped = 0
+    with zipfile.ZipFile(archive) as zf:
+        for info in zf.infolist():
+            if info.is_dir():
+                continue
+            fd, tmp_name = tempfile.mkstemp(dir=dest_dir, prefix=".seed-")
+            tmp_path = Path(tmp_name)
+            digest = hashlib.sha1()
+            try:
+                with os.fdopen(fd, "wb") as dst, zf.open(info) as src:
+                    os.fchmod(dst.fileno(), 0o644)
+                    while chunk := src.read(1 << 20):
+                        digest.update(chunk)
+                        dst.write(chunk)
+            except (zipfile.BadZipFile, zlib.error, NotImplementedError):
+                tmp_path.unlink()
+                skipped += 1
+                continue
+            except BaseException:
+                tmp_path.unlink(missing_ok=True)
+                raise
+            seed_path = dest_dir / digest.hexdigest()
+            if seed_path.exists():
+                tmp_path.unlink()
+            else:
+                tmp_path.replace(seed_path)
+                added += 1
+    return added, skipped
 
 
 def count_forwardable_files(path: Path | None) -> int:
@@ -1173,6 +1221,7 @@ class CRSCompose:
         early_exit: bool = False,
         incremental_build: bool = False,
         web_ui: bool = False,
+        project_seeds: bool = True,
     ) -> int:
         source_only = self.is_source_only_run(target)
         if source_only:
@@ -1306,6 +1355,7 @@ class CRSCompose:
             incremental_build=incremental_build,
             web_ui=web_ui,
             source_only=source_only,
+            project_seeds=project_seeds,
         )
         return result
 
@@ -1834,6 +1884,7 @@ class CRSCompose:
         incremental_build: bool = False,
         web_ui: bool = False,
         source_only: bool = False,
+        project_seeds: bool = True,
     ) -> int:
         if self.crs_compose_env.run_env == RunEnv.LOCAL:
             return self.__run_local(
@@ -1849,6 +1900,7 @@ class CRSCompose:
                 incremental_build=incremental_build,
                 web_ui=web_ui,
                 source_only=source_only,
+                project_seeds=project_seeds,
             )
         else:
             print(f"TODO: Support run env {self.crs_compose_env.run_env}")
@@ -1883,6 +1935,7 @@ class CRSCompose:
         incremental_build: bool = False,
         web_ui: bool = False,
         source_only: bool = False,
+        project_seeds: bool = True,
     ) -> int:
         # Create cgroups if cgroup_parent mode is enabled
         worker_cgroup_path: Optional[Path] = None
@@ -1977,6 +2030,7 @@ class CRSCompose:
                             incremental_build=incremental_build,
                             web_ui=web_ui,
                             source_only=source_only,
+                            project_seeds=project_seeds,
                         ),
                     ),
                     (
@@ -2368,6 +2422,7 @@ class CRSCompose:
         incremental_build: bool = False,
         web_ui: bool = False,
         source_only: bool = False,
+        project_seeds: bool = True,
     ) -> TaskResult:
         docker_compose_path = tmp_docker_compose.docker_compose
         assert docker_compose_path is not None
@@ -2491,6 +2546,36 @@ class CRSCompose:
                     if f.is_file():
                         shutil.copy2(f, dst_dir / f.name)
 
+        def seed_project_corpus(progress: MultiTaskProgress) -> TaskResult:
+            assert target.target_harness is not None
+            archive = find_project_seed_corpus(
+                (
+                    self.work_dir.get_build_output_dir(
+                        crs.name, target, build_id, sanitizer, create=False
+                    )
+                    for crs in self.crs_list
+                ),
+                target.target_harness,
+            )
+            if archive is None:
+                progress.add_note(
+                    f"No {target.target_harness}_seed_corpus.zip in the build "
+                    "outputs; starting without project seeds."
+                )
+                return TaskResult(success=True)
+            try:
+                added, skipped = unpack_seed_corpus(
+                    archive, _get_exchange_dir() / "seeds"
+                )
+            except (zipfile.BadZipFile, OSError) as exc:
+                progress.add_note(f"Skipped project seed corpus {archive}: {exc}")
+                return TaskResult(success=True)
+            note = f"Added {added} project seeds from {archive.name}"
+            if skipped:
+                note += f" ({skipped} unreadable entries skipped)"
+            progress.add_note(note)
+            return TaskResult(success=True)
+
         def copy_artifact_inputs(progress: MultiTaskProgress) -> TaskResult:
             for name, artifact_input in artifact_inputs.items():
                 if not artifact_input.provided:
@@ -2531,6 +2616,9 @@ class CRSCompose:
 
         if forward_sources:
             progress.add_task("Forward artifacts into exchange dir", forward_artifacts)
+
+        if project_seeds and not source_only and target.target_harness:
+            progress.add_task("Seed exchange with project corpus", seed_project_corpus)
 
         if any(artifact_input.provided for artifact_input in artifact_inputs.values()):
             progress.add_task(

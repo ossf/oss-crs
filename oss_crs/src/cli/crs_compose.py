@@ -307,6 +307,16 @@ def add_run_command(subparsers):
             f"(served on port {WEBUI_DEFAULT_PORT})."
         ),
     )
+    run.add_argument(
+        "--no-project-seeds",
+        dest="project_seeds",
+        action="store_false",
+        default=True,
+        help=(
+            "Do not pre-populate FETCH_DIR/seeds/ with the harness's OSS-Fuzz "
+            "seed corpus (<harness>_seed_corpus.zip from the build output)."
+        ),
+    )
 
 
 def add_artifacts_command(subparsers):
@@ -1026,6 +1036,7 @@ def cli() -> bool | int:
             early_exit=args.early_exit,
             incremental_build=args.incremental_build,
             web_ui=args.web_ui,
+            project_seeds=args.project_seeds,
         )
         if run_rc != 0:
             return run_rc

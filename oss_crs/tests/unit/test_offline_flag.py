@@ -206,7 +206,7 @@ def _prepare_local_running_env(offline: bool, tmp_path: Path):
     result = CRSCompose._CRSCompose__prepare_local_running_env(
         fake_self,
         project_name="proj",
-        target=SimpleNamespace(),
+        target=SimpleNamespace(target_harness=None),
         tmp_docker_compose=tmp_docker_compose,
         run_id="run-id",
         build_id="build-id",
