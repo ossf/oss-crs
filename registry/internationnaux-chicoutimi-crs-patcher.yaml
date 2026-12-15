@@ -1,0 +1,7 @@
+name: internationnaux-chicoutimi-crs-patcher
+description: "Chicoutimi CRS Patcher (CRC@CSAW 2026)"
+type:
+- bug-fixing
+source:
+  url: https://github.com/BahViraL/internationnaux-chicoutimi-crs-patcher.git
+  ref: 06f6fd04ac1d3f5b830fabc757734e06093136f0
