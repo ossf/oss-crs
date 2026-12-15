@@ -25,6 +25,23 @@ def _get_build_out_dir() -> Path:
     return Path(get_env("OSS_CRS_BUILD_OUT_DIR"))
 
 
+def _join_under(base: Path, path: "str | Path") -> Path:
+    """Join path under base, refusing anything that resolves outside base.
+
+    pathlib drops base when path is absolute, so "/fuzzer" would otherwise
+    point at the container root instead of the build output directory.
+    An absolute path that is already inside base is accepted unchanged.
+    """
+    base_norm = Path(os.path.normpath(base))
+    joined = Path(os.path.normpath(base / path))
+    if joined != base_norm and base_norm not in joined.parents:
+        raise ValueError(
+            f"{path!s} is outside the build output directory {base_norm}; "
+            "use a path relative to it (e.g. 'asan/build')"
+        )
+    return joined
+
+
 class LocalCRSUtils(CRSUtils):
     def __init__(self):
         super().__init__()
@@ -58,7 +75,7 @@ class LocalCRSUtils(CRSUtils):
         rebuild output dir at the same path, so no HTTP upload is needed.
         """
         src = Path(src_path)
-        dst = _get_build_out_dir() / dst_path
+        dst = _join_under(_get_build_out_dir(), dst_path)
         rsync_copy(src, dst)
 
     def skip_build_output(self, dst_path: str) -> None:
@@ -647,9 +664,9 @@ class LocalCRSUtils(CRSUtils):
         if rebuild_id is not None:
             crs_name = os.environ.get("OSS_CRS_NAME", "unknown")
             rebuild_out = Path(get_env("OSS_CRS_REBUILD_OUT_DIR"))
-            src = rebuild_out / crs_name / str(rebuild_id) / src_path
+            src = _join_under(rebuild_out / crs_name / str(rebuild_id), src_path)
         else:
-            src = _get_build_out_dir() / src_path
+            src = _join_under(_get_build_out_dir(), src_path)
 
         dst = Path(dst_path)
         rsync_copy(src, dst)
