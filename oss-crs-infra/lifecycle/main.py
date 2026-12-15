@@ -16,6 +16,7 @@ import logging
 import os
 import signal
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -32,12 +33,36 @@ log = logging.getLogger("lifecycle")
 
 
 def _write_ready(exit_info: dict) -> None:
-    """Write the ready signal file to the exchange status directory."""
+    """Atomically write the ready signal file to the exchange status directory."""
     status_dir = EXCHANGE_ROOT / "status"
     status_dir.mkdir(parents=True, exist_ok=True)
     ready_path = status_dir / "ready"
-    ready_path.write_text(json.dumps(exit_info, indent=2) + "\n")
+    payload = json.dumps(exit_info, indent=2) + "\n"
+    fd, tmp_path = tempfile.mkstemp(dir=str(status_dir), prefix=".ready.")
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(payload)
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp_path, 0o644)
+        os.replace(tmp_path, ready_path)
+    except BaseException:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise
     log.info("wrote ready signal to %s", ready_path)
+
+
+def _close_event_stream(stream) -> None:
+    """Close a Docker event stream if supported, ignoring shutdown-race errors."""
+    close = getattr(stream, "close", None)
+    if callable(close):
+        try:
+            close()
+        except Exception:
+            pass
 
 
 def main() -> None:
@@ -47,11 +72,12 @@ def main() -> None:
     if not compose_project:
         log.error("COMPOSE_PROJECT not set")
         sys.exit(1)
-    if not watch_raw:
+
+    watch_services = {s.strip() for s in watch_raw.split(",") if s.strip()}
+    if not watch_services:
         log.info("WATCH_SERVICES is empty, nothing to watch — exiting")
         return
 
-    watch_services = set(s.strip() for s in watch_raw.split(",") if s.strip())
     log.info(
         "watching %d service(s): %s",
         len(watch_services),
@@ -64,11 +90,14 @@ def main() -> None:
     exit_info: dict[str, dict] = {}
 
     shutdown_requested = False
+    event_stream = None
 
     def _shutdown(signum, _frame):
         nonlocal shutdown_requested
         log.info("received signal %d, shutting down", signum)
         shutdown_requested = True
+        if event_stream is not None:
+            _close_event_stream(event_stream)
 
     signal.signal(signal.SIGTERM, _shutdown)
     signal.signal(signal.SIGINT, _shutdown)
@@ -110,16 +139,27 @@ def main() -> None:
         ", ".join(sorted(remaining)),
     )
 
+    if shutdown_requested:
+        log.warning(
+            "exiting before listening with %d service(s) still running: %s",
+            len(remaining),
+            ", ".join(sorted(remaining)),
+        )
+        return
+
     # Listen for container die events
     try:
-        for event in client.events(
+        event_stream = client.events(
             decode=True,
             since=start_time,
             filters={
                 "event": "die",
                 "label": f"com.docker.compose.project={compose_project}",
             },
-        ):
+        )
+        if shutdown_requested:
+            return
+        for event in event_stream:
             if shutdown_requested:
                 break
 
@@ -143,7 +183,14 @@ def main() -> None:
                 if not remaining:
                     break
     except Exception:
-        log.exception("event stream error")
+        if shutdown_requested:
+            log.info("event stream closed during shutdown")
+        else:
+            log.exception("event stream error")
+    finally:
+        if event_stream is not None:
+            _close_event_stream(event_stream)
+            event_stream = None
 
     if not remaining:
         _write_ready(exit_info)
