@@ -59,13 +59,33 @@ def check_docker_cgroup_driver() -> tuple[bool, str]:
             timeout=30,
         )
         driver = result.stdout.strip()
+        if not driver:
+            return False, "unknown"
         return driver == "cgroupfs", driver
-    except subprocess.CalledProcessError:
-        return False, "unknown"
+    except subprocess.CalledProcessError as e:
+        err = (e.stderr or e.stdout or "").strip()
+        if err:
+            first_line = err.splitlines()[0].strip()
+            return False, f"docker_unreachable: {first_line}"
+        return False, "docker_unreachable"
     except subprocess.TimeoutExpired:
         return False, "timeout"
     except FileNotFoundError:
         return False, "docker_not_found"
+
+
+def format_docker_driver_error(driver: str) -> str | None:
+    """Return a user-facing error for non-driver sentinel values, or None."""
+    if driver == "docker_not_found":
+        return "Docker not found in PATH"
+    if driver == "timeout":
+        return "Docker daemon not responding"
+    if driver == "docker_unreachable":
+        return "Docker daemon not reachable"
+    if driver.startswith("docker_unreachable: "):
+        reason = driver.partition(": ")[2]
+        return f"Docker daemon not reachable: {reason}"
+    return None
 
 
 def check_cgroup_delegation() -> tuple[bool, list[str]]:
@@ -383,6 +403,9 @@ def check_cgroup_parent_available() -> tuple[bool, str]:
     # Check Docker driver
     is_cgroupfs, driver = check_docker_cgroup_driver()
     if not is_cgroupfs:
+        err = format_docker_driver_error(driver)
+        if err is not None:
+            return False, err
         return (
             False,
             f"Docker using '{driver}' driver, needs 'cgroupfs'. Run: oss-crs setup",
