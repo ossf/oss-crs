@@ -248,3 +248,77 @@ def test_mcp_call_success_exits_0(monkeypatch, capsys):
     )
     cli_main._mcp_call(_mcp_call_args())
     assert "ok" in capsys.readouterr().out
+
+
+def test_describe_ambiguous_without_server_exits_2(monkeypatch):
+    client = _make_client(monkeypatch)
+    _stub_request(
+        monkeypatch,
+        lambda m, u, k: _FakeResponse(
+            {
+                "tools": [
+                    {
+                        "name": "scan",
+                        "description": "Server A scan",
+                        "mcp_info": {"alias": "server_a", "server_id": "1"},
+                    },
+                    {
+                        "name": "scan",
+                        "description": "Server B scan",
+                        "mcp_info": {"alias": "server_b", "server_id": "2"},
+                    },
+                ]
+            }
+        ),
+    )
+    with pytest.raises(MCPGatewayError, match="multiple servers") as exc:
+        client.describe("scan")
+    assert exc.value.exit_code == 2
+
+
+def test_describe_disambiguated_with_server(monkeypatch):
+    client = _make_client(monkeypatch)
+    _stub_request(
+        monkeypatch,
+        lambda m, u, k: _FakeResponse(
+            {
+                "tools": [
+                    {
+                        "name": "scan",
+                        "description": "Server B scan",
+                        "inputSchema": {"type": "object"},
+                        "mcp_info": {"alias": "server_b", "server_id": "2"},
+                    }
+                ]
+            }
+        ),
+    )
+    tool = client.describe("scan", server="server_b")
+    assert tool["description"] == "Server B scan"
+    assert tool["mcp_info"]["alias"] == "server_b"
+
+
+def test_mcp_list_preserves_trailing_hyphens(monkeypatch, capsys):
+    import argparse
+    import libCRS.cli.main as cli_main
+
+    _make_client(monkeypatch)
+    _stub_request(
+        monkeypatch,
+        lambda m, u, k: _FakeResponse(
+            {
+                "tools": [
+                    {"name": "ast-grep-", "description": ""},
+                    {"name": "range_check", "description": "\nCheck range 1 -"},
+                ]
+            }
+        ),
+    )
+    cli_main._mcp_list(
+        argparse.Namespace(server=None, json=False, max_output_chars=20000)
+    )
+    lines = capsys.readouterr().out.splitlines()
+    assert lines == [
+        "ast-grep-",
+        "range_check - Check range 1 -",
+    ]

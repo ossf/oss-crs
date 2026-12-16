@@ -192,11 +192,11 @@ class MCPClient:
             if isinstance(t, dict) and t.get("name")
         )
 
-    def resolve_server(self, tool_name: str, server: str | None = None) -> str:
-        """Resolve the ``server_id`` to call ``tool_name`` on.
+    def _find_tool(self, tool_name: str, server: str | None = None) -> dict[str, Any]:
+        """Return the unique tool entry matching ``tool_name``.
 
-        Uses the ``mcp_info`` attached by ``list_tools``. Fails if the tool is
-        unknown or ambiguous without an explicit ``server`` hint.
+        Fails with ``exit_code=2`` when the tool is unknown or ambiguous across
+        multiple servers without an explicit ``server`` hint.
         """
         candidates = [
             t
@@ -226,7 +226,16 @@ class MCPClient:
                 f"({', '.join(owners)}); pass --server to disambiguate.",
                 exit_code=2,
             )
-        info = candidates[0].get("mcp_info") or {}
+        return candidates[0]
+
+    def resolve_server(self, tool_name: str, server: str | None = None) -> str:
+        """Resolve the ``server_id`` to call ``tool_name`` on.
+
+        Uses the ``mcp_info`` attached by ``list_tools``. Fails if the tool is
+        unknown or ambiguous without an explicit ``server`` hint.
+        """
+        tool = self._find_tool(tool_name, server)
+        info = tool.get("mcp_info") or {}
         return info.get("alias") or info.get("server_id") or server or ""
 
     def call_tool(
@@ -265,12 +274,4 @@ class MCPClient:
 
     def describe(self, name: str, server: str | None = None) -> dict[str, Any]:
         """Return the schema entry for one tool (for ``libCRS mcp describe``)."""
-        for tool in self.list_tools(server):
-            if isinstance(tool, dict) and tool.get("name") == name:
-                return tool
-        scope = f" on server '{server}'" if server else ""
-        raise MCPGatewayError(
-            f"Tool '{name}' not found{scope}. "
-            "Run `libCRS mcp list` to see available tools.",
-            exit_code=2,
-        )
+        return self._find_tool(name, server)
