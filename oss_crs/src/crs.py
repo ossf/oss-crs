@@ -44,7 +44,7 @@ def init_crs_repo(
         fetch_task = (
             "Git Fetch",
             lambda progress: progress.run_command_with_streaming_output(
-                cmd=["git", "fetch", "--recurse-submodules", "origin", branch],
+                cmd=["git", "fetch", "--recurse-submodules", "origin", "--", branch],
                 cwd=dest_path,
             ),
         )
@@ -66,6 +66,7 @@ def init_crs_repo(
                     "--recurse-submodules",
                     "--branch",
                     branch,
+                    "--",
                     repo_url,
                     str(dest_path),
                 ]
