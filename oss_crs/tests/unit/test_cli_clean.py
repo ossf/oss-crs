@@ -15,6 +15,7 @@ from unittest.mock import MagicMock, patch
 from oss_crs.src.cli.discovery import (
     discover_build_target_images,
     discover_infra_images,
+    discover_mcp_images,
     discover_prepare_images,
     discover_run_images,
 )
@@ -781,6 +782,151 @@ class TestPrepareImageDiscovery:
             result = discover_prepare_images(compose)
 
         assert result == []
+
+    def test_discover_mcp_images_resolves_remote_and_dockerfile_servers(
+        self, tmp_path: Path
+    ):
+        """MCP servers configured across CRSs are deduplicated and resolved to image tags."""
+        import yaml
+        from oss_crs.src.config.mcp import MCPRegistry
+
+        registry_dir = tmp_path / "registry" / "mcp"
+        registry_dir.mkdir(parents=True)
+        dockerfile = registry_dir / "Dockerfile.custom"
+        dockerfile.write_text("FROM alpine:3.20\n")
+
+        (registry_dir / "ripgrep.yaml").write_text(
+            yaml.safe_dump(
+                {
+                    "name": "ripgrep",
+                    "image": "ghcr.io/oss-crs/mcp-ripgrep:latest",
+                    "url": "http://ripgrep:8000/mcp",
+                }
+            )
+        )
+        (registry_dir / "custom_tool.yaml").write_text(
+            yaml.safe_dump(
+                {
+                    "name": "custom_tool",
+                    "image": "./Dockerfile.custom",
+                    "url": "http://custom:8000/mcp",
+                }
+            )
+        )
+        expected_custom_tag = (
+            MCPRegistry(registry_dir).get("custom_tool").resolved_image
+        )
+        assert expected_custom_tag.startswith("oss-crs-mcp/custom_tool:")
+
+        crs_a = MagicMock()
+        crs_a.name = "crs-a"
+        crs_a.resource.mcp_servers = ["ripgrep", "custom_tool"]
+
+        crs_b = MagicMock()
+        crs_b.name = "crs-b"
+        crs_b.resource.mcp_servers = ["ripgrep"]
+
+        compose = MagicMock()
+        compose.crs_list = [crs_a, crs_b]
+
+        result = discover_mcp_images(compose, registry_dir=registry_dir)
+        assert result == [
+            "ghcr.io/oss-crs/mcp-ripgrep:latest",
+            expected_custom_tag,
+        ]
+
+    def test_includes_existing_mcp_server_images(self, tmp_path: Path):
+        """Existing MCP server images are included in discover_prepare_images."""
+        import yaml
+
+        registry_dir = tmp_path / "registry" / "mcp"
+        registry_dir.mkdir(parents=True)
+        mcp_tag = "ghcr.io/oss-crs/mcp-ripgrep:latest"
+        (registry_dir / "ripgrep.yaml").write_text(
+            yaml.safe_dump(
+                {
+                    "name": "ripgrep",
+                    "image": mcp_tag,
+                    "url": "http://ripgrep:8000/mcp",
+                }
+            )
+        )
+
+        crs = MagicMock()
+        crs.name = "crs-claude-code"
+        crs.get_bake_image_tags.return_value = []
+        crs.resource.mcp_servers = ["ripgrep"]
+
+        compose = MagicMock()
+        compose.crs_list = [crs]
+        compose.llm.exists.return_value = False
+
+        with (
+            patch(
+                "oss_crs.src.cli.discovery.get_default_registry_dir",
+                return_value=registry_dir,
+            ),
+            patch("oss_crs.src.cli.discovery.docker") as mock_docker,
+        ):
+            mock_docker.errors = docker.errors
+            client = mock_docker.from_env.return_value
+            client.images.get.side_effect = lambda tag: (
+                _make_image([tag])
+                if tag == mcp_tag
+                else (_ for _ in ()).throw(docker.errors.ImageNotFound("nope"))
+            )
+
+            result = discover_prepare_images(compose)
+
+        assert result == [mcp_tag]
+
+    def test_warns_on_missing_mcp_server_and_continues(self, tmp_path: Path):
+        """Unknown MCP server emits a warning without blocking other prepare images."""
+        import yaml
+
+        registry_dir = tmp_path / "registry" / "mcp"
+        registry_dir.mkdir(parents=True)
+        mcp_tag = "ghcr.io/oss-crs/mcp-ripgrep:latest"
+        (registry_dir / "ripgrep.yaml").write_text(
+            yaml.safe_dump(
+                {
+                    "name": "ripgrep",
+                    "image": mcp_tag,
+                    "url": "http://ripgrep:8000/mcp",
+                }
+            )
+        )
+
+        crs = MagicMock()
+        crs.name = "crs-claude-code"
+        crs.get_bake_image_tags.return_value = ["crs-image:v1"]
+        crs.resource.mcp_servers = ["missing_server", "ripgrep"]
+
+        compose = MagicMock()
+        compose.crs_list = [crs]
+        compose.llm.exists.return_value = False
+
+        with (
+            patch(
+                "oss_crs.src.cli.discovery.get_default_registry_dir",
+                return_value=registry_dir,
+            ),
+            patch("oss_crs.src.cli.discovery.docker") as mock_docker,
+            patch("oss_crs.src.cli.discovery.log_warning") as mock_warn,
+        ):
+            mock_docker.errors = docker.errors
+            client = mock_docker.from_env.return_value
+            client.images.get.side_effect = lambda tag: (
+                _make_image([tag])
+                if tag in {mcp_tag, "crs-image:v1"}
+                else (_ for _ in ()).throw(docker.errors.ImageNotFound("nope"))
+            )
+
+            result = discover_prepare_images(compose)
+
+        mock_warn.assert_called_once()
+        assert "missing_server" in mock_warn.call_args[0][0]
+        assert result == [mcp_tag, "crs-image:v1"]
 
 
 # ---------------------------------------------------------------------------
