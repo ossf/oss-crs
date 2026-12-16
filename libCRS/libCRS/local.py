@@ -107,10 +107,11 @@ class LocalCRSUtils(CRSUtils):
         helper.register_dir(path)
 
     def submit(self, data_type: DataType, src: Path) -> None:
+        src = Path(src)
         if data_type == DataType.REPORT:
             OSS_CRS_SUBMIT_DIR = Path(get_env("OSS_CRS_SUBMIT_DIR"))
             reports_dir = OSS_CRS_SUBMIT_DIR / data_type.dir_name
-            submit_report(Path(src), reports_dir)
+            submit_report(src, reports_dir)
             return
         helper = self.__init_submit_helper(data_type)
         helper.submit_file(src)
@@ -145,7 +146,7 @@ class LocalCRSUtils(CRSUtils):
 
     def fetch(self, data_type: DataType, dst: Path) -> list[str]:
         helper = self.__init_fetch_helper(data_type)
-        return helper.fetch_once(dst)
+        return helper.fetch_once(Path(dst))
 
     def get_service_domain(self, service_name: str) -> str:
         CRS_NAME = get_env("OSS_CRS_NAME")
@@ -450,6 +451,17 @@ class LocalCRSUtils(CRSUtils):
             git("add", "-A")
             return git("diff", "--cached", "--binary").stdout
 
+    @staticmethod
+    def _copy_rebuild_logs(rid: int, response_dir: Path) -> None:
+        """Copy stdout/stderr/exit_code logs from shared rebuild output dir."""
+        crs_name = os.environ.get("OSS_CRS_NAME", "unknown")
+        rebuild_out = Path(get_env("OSS_CRS_REBUILD_OUT_DIR"))
+        log_src = rebuild_out / crs_name / str(rid)
+        for log_file in ("stdout.log", "stderr.log", "exit_code"):
+            src = log_src / log_file
+            if src.exists():
+                rsync_copy(src, response_dir / log_file)
+
     def _submit_build(
         self,
         response_dir: Path,
@@ -460,6 +472,7 @@ class LocalCRSUtils(CRSUtils):
         rebuild_id: "int | None",
     ) -> int:
         """Shared /build submission for apply_patch_build and build_project."""
+        response_dir = Path(response_dir)
         builder = self._resolve_builder(builder)
         crs_name = os.environ.get("OSS_CRS_NAME", "unknown")
         cpuset = os.environ.get("OSS_CRS_CPUSET", "")
@@ -499,13 +512,7 @@ class LocalCRSUtils(CRSUtils):
         # Copy logs from the shared rebuild output dir (written by the sidecar)
         # rather than relying on HTTP-streamed stdout/stderr.
         if rid is not None:
-            crs_name = os.environ.get("OSS_CRS_NAME", "unknown")
-            rebuild_out = Path(get_env("OSS_CRS_REBUILD_OUT_DIR"))
-            log_src = rebuild_out / crs_name / str(rid)
-            for log_file in ("stdout.log", "stderr.log", "exit_code"):
-                src = log_src / log_file
-                if src.exists():
-                    rsync_copy(src, response_dir / log_file)
+            self._copy_rebuild_logs(rid, response_dir)
         elif server_error:
             # Server-side exception before any rebuild_id was assigned — surface it.
             (response_dir / "stderr.log").write_text(server_error)
@@ -526,6 +533,8 @@ class LocalCRSUtils(CRSUtils):
         builder: "str | None" = None,
     ) -> int:
         """Run a POV binary against a specific rebuild's output via the runner sidecar."""
+        pov_path = Path(pov_path)
+        response_dir = Path(response_dir)
         builder = self._resolve_runner(builder)
         if not self._wait_for_service_health(builder):
             response_dir.mkdir(parents=True, exist_ok=True)
@@ -545,7 +554,7 @@ class LocalCRSUtils(CRSUtils):
             with open(pov_path, "rb") as f:
                 files = {
                     "pov": (
-                        pov_path.name if hasattr(pov_path, "name") else str(pov_path),
+                        pov_path.name,
                         f,
                         "application/octet-stream",
                     )
@@ -588,6 +597,8 @@ class LocalCRSUtils(CRSUtils):
         builder: "str | None" = None,
     ) -> int:
         """Apply a target-source patch and run the project's bundled test.sh."""
+        patch_path = Path(patch_path)
+        response_dir = Path(response_dir)
         builder = self._resolve_builder(builder)
         crs_name = os.environ.get("OSS_CRS_NAME", "unknown")
         cpuset = os.environ.get("OSS_CRS_CPUSET", "")
@@ -608,17 +619,14 @@ class LocalCRSUtils(CRSUtils):
             return 1
 
         inner = result.get("result") or {}
+        server_error = result.get("error") or ""
         exit_code = inner.get("exit_code", 1)
         rid = inner.get("rebuild_id")
 
         if rid is not None:
-            crs_name = os.environ.get("OSS_CRS_NAME", "unknown")
-            rebuild_out = Path(get_env("OSS_CRS_REBUILD_OUT_DIR"))
-            log_src = rebuild_out / crs_name / str(rid)
-            for log_file in ("stdout.log", "stderr.log", "exit_code"):
-                src = log_src / log_file
-                if src.exists():
-                    rsync_copy(src, response_dir / log_file)
+            self._copy_rebuild_logs(rid, response_dir)
+        elif server_error:
+            (response_dir / "stderr.log").write_text(server_error)
 
         (response_dir / "retcode").write_text(str(exit_code))
 

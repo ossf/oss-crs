@@ -164,6 +164,7 @@ class SubmitHelper:
 
     def submit_file(self, file_path: Path) -> None:
         """Submit a single file to SUBMIT_DIR."""
+        file_path = Path(file_path)
         content_hash = file_hash(file_path)
         suffix = file_path.suffix or ""
         dst = self.__dst_path(content_hash, suffix)
