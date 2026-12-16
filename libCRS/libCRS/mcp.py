@@ -65,20 +65,22 @@ class MCPGatewayError(RuntimeError):
 
 def _read_api_key(key: str | None = None, key_file: str | None = None) -> str:
     """Resolve the per-CRS LiteLLM key, preferring the secret file."""
-    if key:
-        return key
+    if key and key.strip():
+        return key.strip()
     key_file = (
         key_file if key_file is not None else os.environ.get(LLM_API_KEY_FILE_ENV)
     )
     if key_file:
         try:
-            return Path(key_file).read_text().strip()
+            file_key = Path(key_file).read_text().strip()
         except OSError as e:
             raise MCPGatewayError(
                 f"Failed to read MCP gateway key file '{key_file}': {e}",
                 exit_code=2,
             ) from e
-    return os.environ.get(LLM_API_KEY_ENV, "")
+        if file_key:
+            return file_key
+    return os.environ.get(LLM_API_KEY_ENV, "").strip()
 
 
 class MCPClient:
@@ -227,7 +229,14 @@ class MCPClient:
                 exit_code=2,
             )
         info = candidates[0].get("mcp_info") or {}
-        return info.get("alias") or info.get("server_id") or server or ""
+        resolved = info.get("alias") or info.get("server_id") or server or ""
+        if not resolved:
+            raise MCPGatewayError(
+                f"Tool '{tool_name}' has no server_id or alias in gateway metadata; "
+                "pass --server explicitly.",
+                exit_code=2,
+            )
+        return resolved
 
     def call_tool(
         self,

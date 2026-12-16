@@ -248,3 +248,30 @@ def test_mcp_call_success_exits_0(monkeypatch, capsys):
     )
     cli_main._mcp_call(_mcp_call_args())
     assert "ok" in capsys.readouterr().out
+
+
+def test_empty_key_file_falls_back_to_env(monkeypatch, tmp_path):
+    key_file = tmp_path / "empty_key"
+    key_file.write_text("   \n")
+    monkeypatch.setenv("OSS_CRS_LLM_API_URL", "http://litellm:4000")
+    monkeypatch.setenv("OSS_CRS_LLM_API_KEY_FILE", str(key_file))
+    monkeypatch.setenv("OSS_CRS_LLM_API_KEY", "  sk-fallback\n")
+    assert MCPClient.from_env().api_key == "sk-fallback"
+
+
+def test_direct_api_key_strips_whitespace(monkeypatch):
+    monkeypatch.setenv("OSS_CRS_LLM_API_URL", "http://litellm:4000")
+    client = MCPClient(api_key="  sk-direct \n")
+    assert client.api_key == "sk-direct"
+
+
+def test_resolve_server_raises_when_metadata_lacks_server_identity(monkeypatch):
+    client = _make_client(monkeypatch)
+    _stub_request(
+        monkeypatch,
+        lambda m, u, k: _FakeResponse(
+            {"tools": [{"name": "orphan_tool", "mcp_info": {}}]}
+        ),
+    )
+    with pytest.raises(MCPGatewayError, match="no server_id or alias"):
+        client.resolve_server("orphan_tool")
