@@ -20,6 +20,7 @@ class FetchHelper:
 
     def fetch_once(self, dst: Path) -> list[str]:
         """One-shot fetch: get new files from infra, copy to dst."""
+        dst = Path(dst)
         dst.mkdir(parents=True, exist_ok=True)
         return self.infra_client.fetch_new(self.data_type.dir_name, dst)
 
