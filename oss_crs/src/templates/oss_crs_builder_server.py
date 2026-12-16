@@ -72,6 +72,43 @@ class JobSubmitResponse(BaseModel):
     status: str
 
 
+MAX_PATCH_BYTES = int(os.environ.get("OSS_CRS_MAX_PATCH_BYTES", 10 * 1024 * 1024))
+MAX_POV_BYTES = int(os.environ.get("OSS_CRS_MAX_POV_BYTES", 50 * 1024 * 1024))
+BUILD_TIMEOUT_SECONDS = int(os.environ.get("OSS_CRS_BUILD_TIMEOUT", 1800))
+POV_TIMEOUT_SECONDS = int(os.environ.get("OSS_CRS_POV_TIMEOUT", 120))
+TEST_TIMEOUT_SECONDS = int(os.environ.get("OSS_CRS_TEST_TIMEOUT", 600))
+
+
+class _PayloadTooLargeError(Exception):
+    """Raised when an uploaded file exceeds the configured size limit."""
+
+
+async def _read_upload_with_limit(upload: UploadFile, max_bytes: int) -> bytes:
+    """Read an UploadFile in chunks, raising _PayloadTooLargeError if it exceeds max_bytes."""
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        chunk = await upload.read(65536)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > max_bytes:
+            raise _PayloadTooLargeError(
+                f"Upload exceeds maximum allowed size of {max_bytes} bytes"
+            )
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def _resolve_build_out(build_id: str) -> Path:
+    """Resolve BUILDS_DIR / build_id / 'out' and ensure it stays within BUILDS_DIR."""
+    builds_root = BUILDS_DIR.resolve()
+    build_out = (builds_root / build_id / "out").resolve()
+    if not build_out.is_relative_to(builds_root):
+        raise ValueError(f"Invalid build_id path: {build_id}")
+    return build_out
+
+
 def _make_job_dirs(job_id: str) -> tuple[Path, Path]:
     """Create and return (req_dir, resp_dir) for a job."""
     work_dir = Path(f"/tmp/jobs/{job_id}")
@@ -102,7 +139,10 @@ def _make_build_id(patch_content: bytes) -> str:
 
 @app.post("/build", response_model=JobSubmitResponse)
 async def submit_build(patch: UploadFile = File(...)):
-    patch_content = await patch.read()
+    try:
+        patch_content = await _read_upload_with_limit(patch, MAX_PATCH_BYTES)
+    except _PayloadTooLargeError as exc:
+        return JSONResponse(status_code=413, content={"error": str(exc)})
     job_id = _make_build_id(patch_content)
 
     # Dedup: return existing result if this build is in-flight or succeeded.
@@ -150,17 +190,25 @@ async def submit_run_pov(
                 "error": "Invalid build_id: must be alphanumeric, hyphens, or underscores only"
             },
         )
-    build_out = BUILDS_DIR / build_id / "out"
+    try:
+        build_out = _resolve_build_out(build_id)
+    except ValueError as exc:
+        return JSONResponse(status_code=400, content={"error": str(exc)})
     if not build_out.exists():
         return JSONResponse(
             status_code=404,
             content={"error": f"Build {build_id} not found. Call /build first."},
         )
 
+    try:
+        pov_bytes = await _read_upload_with_limit(pov, MAX_POV_BYTES)
+    except _PayloadTooLargeError as exc:
+        return JSONResponse(status_code=413, content={"error": str(exc)})
+
     job_id = uuid.uuid4().hex[:12]
     req_dir, resp_dir = _make_job_dirs(job_id)
 
-    (req_dir / "pov.bin").write_bytes(await pov.read())
+    (req_dir / "pov.bin").write_bytes(pov_bytes)
     (req_dir / "harness_name").write_text(harness_name)
     (req_dir / "build_id").write_text(build_id)
 
@@ -218,11 +266,20 @@ def get_job_status(job_id: str):
 
 def _handle_build(job_id: str, req_dir: Path, resp_dir: Path) -> dict:
     """Apply patch and compile via oss_crs_handler.sh."""
-    result = subprocess.run(
-        ["/usr/local/bin/oss_crs_handler.sh", str(req_dir), str(resp_dir)],
-        capture_output=True,
-        text=True,
-    )
+    try:
+        result = subprocess.run(
+            ["/usr/local/bin/oss_crs_handler.sh", str(req_dir), str(resp_dir)],
+            capture_output=True,
+            text=True,
+            timeout=BUILD_TIMEOUT_SECONDS,
+        )
+    except subprocess.TimeoutExpired:
+        return {
+            "build_exit_code": 124,
+            "build_stdout": "",
+            "build_stderr": f"Build timed out after {BUILD_TIMEOUT_SECONDS}s",
+            "build_log": f"Build timed out after {BUILD_TIMEOUT_SECONDS}s",
+        }
 
     response = {}
     for name, key, parse in [
@@ -274,13 +331,21 @@ def _handle_run_pov(job_id: str, req_dir: Path, resp_dir: Path) -> dict:
     # FUZZER_ARGS is not inherited from Docker ENV.  Use oss-fuzz defaults.
     env.setdefault("FUZZER_ARGS", "-rss_limit_mb=2560 -timeout=25")
 
-    result = subprocess.run(
-        ["/usr/local/bin/reproduce", harness_name],
-        capture_output=True,
-        text=True,
-        env=env,
-        cwd=str(build_out),
-    )
+    try:
+        result = subprocess.run(
+            ["/usr/local/bin/reproduce", harness_name],
+            capture_output=True,
+            text=True,
+            env=env,
+            cwd=str(build_out),
+            timeout=POV_TIMEOUT_SECONDS,
+        )
+    except subprocess.TimeoutExpired:
+        return {
+            "pov_exit_code": 124,
+            "pov_stderr": f"POV reproduction timed out after {POV_TIMEOUT_SECONDS}s",
+            "pov_stdout": "",
+        }
     return {
         "pov_exit_code": result.returncode,
         "pov_stderr": result.stderr,
@@ -303,13 +368,21 @@ def _handle_run_test(job_id: str, req_dir: Path, resp_dir: Path) -> dict:
     env = os.environ.copy()
     env["OUT"] = str(build_out)
 
-    result = subprocess.run(
-        ["bash", str(test_path)],
-        capture_output=True,
-        text=True,
-        env=env,
-        cwd=str(build_out),
-    )
+    try:
+        result = subprocess.run(
+            ["bash", str(test_path)],
+            capture_output=True,
+            text=True,
+            env=env,
+            cwd=str(build_out),
+            timeout=TEST_TIMEOUT_SECONDS,
+        )
+    except subprocess.TimeoutExpired:
+        return {
+            "test_exit_code": 124,
+            "test_stdout": "",
+            "test_stderr": f"Test execution timed out after {TEST_TIMEOUT_SECONDS}s",
+        }
     return {
         "test_exit_code": result.returncode,
         "test_stdout": result.stdout,
