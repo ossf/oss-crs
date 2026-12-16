@@ -108,6 +108,7 @@ stricter subset of Keep a Changelog).
 - Runner/builder OS mismatch for targets pinned to a newer base image. Fixes glibc symbol mismatch errors
 - Builder and runner sidecar APIs now reject path-like CRS, harness, and
   rebuild identifiers before using them to resolve artifact paths.
+- `libCRS mcp describe` now fails with exit code `2` when a tool name is ambiguous across multiple MCP servers without `--server` (matching `libCRS mcp call`), and `libCRS mcp list` no longer strips trailing hyphens from tool names or descriptions.
 - The local run path now passes a `Path` compose-file object consistently into
   `docker_compose_up()`, so helper-sidecar teardown classification applies on
   the main local run path.

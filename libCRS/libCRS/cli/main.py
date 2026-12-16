@@ -118,8 +118,9 @@ def _mcp_list(args) -> None:
         if not isinstance(tool, dict):
             continue
         name = tool.get("name", "?")
-        desc = (tool.get("description") or "").splitlines()
-        print(f"{name} - {desc[0] if desc else ''}".rstrip(" -"))
+        desc_lines = (tool.get("description") or "").splitlines()
+        first_line = next((line.strip() for line in desc_lines if line.strip()), "")
+        print(f"{name} - {first_line}" if first_line else name)
 
 
 def _mcp_describe(args) -> None:
