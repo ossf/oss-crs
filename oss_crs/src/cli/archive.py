@@ -3,11 +3,30 @@
 
 import sys
 import tarfile
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from .artifacts import resolve_run_context
 from ..constants import SUBMITTED_ARTIFACT_DIR_NAMES
 from ..target import Target
+
+
+def _dedupe_arcname(base_arcname: str, idx: int) -> str:
+    """Append an numeric collision suffix before the file extension.
+
+    Preserves compound ``.tar.<ext>`` extensions (such as ``reports/foo.tar.gz``
+    produced by ``libCRS submit report``) and always returns a POSIX path.
+    """
+    path = PurePosixPath(base_arcname)
+    if len(path.suffixes) >= 2 and path.suffixes[-2].lower() == ".tar":
+        ext = "".join(path.suffixes[-2:])
+        stem = path.name[: -len(ext)]
+    else:
+        ext = path.suffix
+        stem = path.stem
+    deduped_name = f"{stem}.{idx}{ext}"
+    if str(path.parent) == ".":
+        return deduped_name
+    return (path.parent / deduped_name).as_posix()
 
 
 def handle_archive(
@@ -25,18 +44,28 @@ def handle_archive(
 
     out_path = Path(args.out)
 
-    # Identify triage CRS(s)
-    triage_crs = [crs for crs in crs_compose.crs_list if crs.config.is_triage]
-    non_triage_crs = [crs for crs in crs_compose.crs_list if not crs.config.is_triage]
+    # Identify post-processor CRS(s): triage handles POVs, seed-filter handles seeds.
+    triage_crs = [
+        crs for crs in crs_compose.crs_list if getattr(crs.config, "is_triage", False)
+    ]
+    seed_filter_crs = [
+        crs
+        for crs in crs_compose.crs_list
+        if getattr(crs.config, "is_seed_filter", False)
+    ]
+    producer_crs = [
+        crs
+        for crs in crs_compose.crs_list
+        if not getattr(crs.config, "is_triage", False)
+        and not getattr(crs.config, "is_seed_filter", False)
+    ]
 
-    # Collect (arcname, src_path) pairs for each artifact subdir.
+    # Collect (src_path, arcname) pairs for each artifact subdir.
     # Include "harnesses" locally (harness-gen output is not exchanged).
     artifact_subdirs = list(SUBMITTED_ARTIFACT_DIR_NAMES) + ["harnesses"]
-    # In a triage run, POVs come from the triage CRS instead (see below).
-    non_pov_subdirs = [s for s in artifact_subdirs if s not in ("povs", "reports")]
 
     def _add_dir(collected: list, src_dir: Path, arcname_prefix: str) -> None:
-        """Recursively add files from src_dir under arcname_prefix."""
+        """Recursively add non-hidden files from src_dir under arcname_prefix."""
         if not src_dir.exists():
             return
 
@@ -49,39 +78,29 @@ def handle_archive(
             except ValueError:
                 continue
             rel = f.relative_to(src_dir)
-            collected.append((f, f"{arcname_prefix}/{rel}"))
+            if any(part.startswith(".") for part in rel.parts):
+                continue
+            collected.append((f, f"{arcname_prefix}/{rel.as_posix()}"))
 
     collected: list[tuple[Path, str]] = []
 
-    if triage_crs:
-        # POVs come from the triage CRS submit dir (verified/dedup'd)
-        for crs in triage_crs:
-            submit_dir = work_dir.get_submit_dir(
-                crs.name, target, run_id, sanitizer, create=False
-            )
-            _add_dir(collected, submit_dir / "povs", "povs")
+    def _owners_for_subdir(subdir: str) -> list:
+        if subdir == "povs" and triage_crs:
+            return triage_crs
+        if subdir == "seeds" and seed_filter_crs:
+            return seed_filter_crs
+        if subdir == "reports":
+            # Reports are generic analysis artifacts; include them from every CRS,
+            # including triage/audit-style CRSs that may emit root-cause reports.
+            return list(crs_compose.crs_list)
+        return producer_crs
 
-        # Seeds, patches, bug-candidates from non-triage CRSs
-        for crs in non_triage_crs:
-            submit_dir = work_dir.get_submit_dir(
-                crs.name, target, run_id, sanitizer, create=False
-            )
-            for subdir in non_pov_subdirs:
-                _add_dir(collected, submit_dir / subdir, subdir)
-        # Reports are generic analysis artifacts; include them from every CRS,
-        # including triage/audit-style CRSs that may emit root-cause reports.
-        for crs in crs_compose.crs_list:
-            submit_dir = work_dir.get_submit_dir(
-                crs.name, target, run_id, sanitizer, create=False
-            )
-            _add_dir(collected, submit_dir / "reports", "reports")
-    else:
-        # No triage: collect all submitted artifact types from every CRS
-        for crs in crs_compose.crs_list:
-            submit_dir = work_dir.get_submit_dir(
-                crs.name, target, run_id, sanitizer, create=False
-            )
-            for subdir in artifact_subdirs:
+    for crs in crs_compose.crs_list:
+        submit_dir = work_dir.get_submit_dir(
+            crs.name, target, run_id, sanitizer, create=False
+        )
+        for subdir in artifact_subdirs:
+            if crs in _owners_for_subdir(subdir):
                 _add_dir(collected, submit_dir / subdir, subdir)
 
     if args.include_all:
@@ -119,8 +138,7 @@ def handle_archive(
             base_arcname = arcname
             idx = 1
             while arcname in seen_arcnames:
-                stem = Path(base_arcname)
-                arcname = str(stem.parent / f"{stem.stem}.{idx}{stem.suffix}")
+                arcname = _dedupe_arcname(base_arcname, idx)
                 idx += 1
             seen_arcnames.add(arcname)
             tar.add(src, arcname=arcname)

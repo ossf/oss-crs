@@ -81,8 +81,13 @@ class _FakeWorkDir:
         return p
 
 
-def _make_crs(name: str, *, is_triage: bool = False) -> SimpleNamespace:
-    return SimpleNamespace(name=name, config=SimpleNamespace(is_triage=is_triage))
+def _make_crs(
+    name: str, *, is_triage: bool = False, is_seed_filter: bool = False
+) -> SimpleNamespace:
+    return SimpleNamespace(
+        name=name,
+        config=SimpleNamespace(is_triage=is_triage, is_seed_filter=is_seed_filter),
+    )
 
 
 def _make_compose(tmp_path: Path, crs_list: list) -> SimpleNamespace:
@@ -474,3 +479,139 @@ def test_archive_collects_generated_harness_tree(tmp_path: Path) -> None:
     members = _tar_members(out)
     assert "harnesses/generated/fuzz-proj/project.yaml" in members
     assert "harnesses/generated/target-source/source.c" in members
+
+
+# ---------------------------------------------------------------------------
+# archive: seed-filter routing, hidden files, and compound .tar.gz suffixes
+# ---------------------------------------------------------------------------
+
+
+def test_archive_seed_filter_seeds_from_filter_not_producer(tmp_path: Path) -> None:
+    run_id = "1700000001ab"
+    finder = _make_crs("crs-finder")
+    seed_filter = _make_crs("crs-atlantis-ensemble", is_seed_filter=True)
+    compose = _make_compose(tmp_path, [finder, seed_filter])
+    work_dir = compose.work_dir
+
+    _write_file(
+        work_dir.get_submit_dir("crs-finder", None, run_id, "address")
+        / "seeds"
+        / "raw-seed"
+    )
+    _write_file(
+        work_dir.get_submit_dir("crs-atlantis-ensemble", None, run_id, "address")
+        / "seeds"
+        / "filtered-seed"
+    )
+    _write_file(
+        work_dir.get_submit_dir("crs-finder", None, run_id, "address")
+        / "povs"
+        / "crash-001"
+    )
+
+    out = tmp_path / "results.tar.gz"
+    args = _make_args(run_id=run_id, out=str(out))
+    assert handle_archive(args, compose, _make_target()) is True
+
+    members = _tar_members(out)
+    assert "seeds/filtered-seed" in members
+    assert "seeds/raw-seed" not in members
+    assert "povs/crash-001" in members
+
+
+def test_archive_triage_and_seed_filter_combined(tmp_path: Path) -> None:
+    run_id = "1700000001ab"
+    finder = _make_crs("crs-finder")
+    triage = _make_crs("crs-triage", is_triage=True)
+    seed_filter = _make_crs("crs-seed-filter", is_seed_filter=True)
+    compose = _make_compose(tmp_path, [finder, triage, seed_filter])
+    work_dir = compose.work_dir
+
+    _write_file(
+        work_dir.get_submit_dir("crs-finder", None, run_id, "address")
+        / "povs"
+        / "raw-pov"
+    )
+    _write_file(
+        work_dir.get_submit_dir("crs-triage", None, run_id, "address")
+        / "povs"
+        / "triaged-pov"
+    )
+    _write_file(
+        work_dir.get_submit_dir("crs-finder", None, run_id, "address")
+        / "seeds"
+        / "raw-seed"
+    )
+    _write_file(
+        work_dir.get_submit_dir("crs-seed-filter", None, run_id, "address")
+        / "seeds"
+        / "filtered-seed"
+    )
+    _write_file(
+        work_dir.get_submit_dir("crs-finder", None, run_id, "address")
+        / "patches"
+        / "fix.diff"
+    )
+
+    out = tmp_path / "results.tar.gz"
+    args = _make_args(run_id=run_id, out=str(out))
+    assert handle_archive(args, compose, _make_target()) is True
+
+    members = _tar_members(out)
+    assert members == {
+        "povs/triaged-pov",
+        "seeds/filtered-seed",
+        "patches/fix.diff",
+    }
+
+
+def test_archive_skips_hidden_bookkeeping_files(tmp_path: Path, capsys) -> None:
+    run_id = "1700000001ab"
+    compose = _make_compose(tmp_path, [_make_crs("crs-a")])
+    submit = compose.work_dir.get_submit_dir("crs-a", None, run_id, "address")
+
+    # Only hidden bookkeeping files exist initially -> treated as no artifacts.
+    _write_file(submit / "povs" / ".crash.tmp")
+    _write_file(submit / "seeds" / ".seed.skip")
+    _write_file(submit / "harnesses" / "gen" / ".git" / "config")
+
+    out = tmp_path / "results.tar.gz"
+    args = _make_args(run_id=run_id, out=str(out))
+    assert handle_archive(args, compose, _make_target()) is False
+    assert "No artifacts found" in capsys.readouterr().err
+    assert not out.exists()
+
+    # Add a real artifact alongside the hidden files -> only the real file is archived.
+    _write_file(submit / "povs" / "crash-001")
+    assert handle_archive(args, compose, _make_target()) is True
+    assert _tar_members(out) == {"povs/crash-001"}
+
+
+def test_archive_deduplicates_compound_tar_gz_extension(tmp_path: Path) -> None:
+    run_id = "1700000001ab"
+    crs_a, crs_b = _make_crs("crs-a"), _make_crs("crs-b")
+    compose = _make_compose(tmp_path, [crs_a, crs_b])
+    work_dir = compose.work_dir
+
+    _write_file(
+        work_dir.get_submit_dir("crs-a", None, run_id, "address")
+        / "reports"
+        / "audit-report.tar.gz",
+        "report-a",
+    )
+    _write_file(
+        work_dir.get_submit_dir("crs-b", None, run_id, "address")
+        / "reports"
+        / "audit-report.tar.gz",
+        "report-b",
+    )
+
+    out = tmp_path / "results.tar.gz"
+    args = _make_args(run_id=run_id, out=str(out))
+    assert handle_archive(args, compose, _make_target()) is True
+
+    members = _tar_members(out)
+    assert members == {
+        "reports/audit-report.tar.gz",
+        "reports/audit-report.1.tar.gz",
+    }
