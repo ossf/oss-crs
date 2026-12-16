@@ -6,6 +6,7 @@ the host system for cgroup-parent based resource management and
 optionally configures LLM proxy routing for a compose file.
 """
 
+import shlex
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -225,7 +226,7 @@ class SetupRunner:
 
         try:
             result = subprocess.run(
-                command, shell=True, capture_output=True, text=True, timeout=120
+                shlex.split(command), capture_output=True, text=True, timeout=120
             )
             if result.returncode == 0:
                 self.console.print(green("Success"))
