@@ -136,7 +136,7 @@ async def submit_run_pov(
     harness_name: str = Form(...),
     build_id: str = Form(...),
 ):
-    if not _HARNESS_NAME_RE.match(harness_name):
+    if not _HARNESS_NAME_RE.match(harness_name) or harness_name in (".", ".."):
         return JSONResponse(
             status_code=400,
             content={
