@@ -5,6 +5,7 @@ import docker
 import docker.errors
 from pathlib import Path
 
+from ..config.mcp import MCPRegistry, get_default_registry_dir
 from ..constants import (
     OSS_CRS_ALPINE_TAG,
     OSS_CRS_DEPS_IMAGE,
@@ -53,9 +54,50 @@ def discover_infra_images(crs_compose) -> list[str]:
     return _dedupe(tags)
 
 
+def discover_mcp_images(crs_compose, registry_dir: Path | None = None) -> list[str]:
+    """Return MCP server image tags referenced by this compose config.
+
+    Mirrors ``CRSCompose.__prepare_mcp_servers``: collects the union of every
+    CRS entry's ``mcp_servers`` and resolves each server's Docker image tag
+    (remote reference, in-repo tag, or Dockerfile-derived local tag).
+    """
+    names: list[str] = []
+    for crs in crs_compose.crs_list:
+        resource = getattr(crs, "resource", None)
+        raw_names = getattr(resource, "mcp_servers", None)
+        if not isinstance(raw_names, (list, tuple, set)):
+            continue
+        for name in raw_names:
+            if isinstance(name, str) and name not in names:
+                names.append(name)
+
+    if not names:
+        return []
+
+    effective_registry_dir = (
+        registry_dir if registry_dir is not None else get_default_registry_dir()
+    )
+    try:
+        registry = MCPRegistry(effective_registry_dir)
+    except Exception as exc:
+        log_warning(f"Could not load MCP server registry: {exc}")
+        return []
+
+    tags: list[str] = []
+    for name in names:
+        try:
+            server = registry.get(name)
+            tags.append(server.resolved_image)
+        except Exception as exc:
+            log_warning(f"Could not discover MCP server image for {name}: {exc}")
+
+    return _dedupe(tags)
+
+
 def discover_prepare_images(crs_compose) -> list[str]:
-    """Discover framework and CRS images produced during prepare."""
+    """Discover framework, MCP server, and CRS images produced during prepare."""
     candidate_tags = discover_infra_images(crs_compose)
+    candidate_tags.extend(discover_mcp_images(crs_compose))
     for crs in crs_compose.crs_list:
         try:
             candidate_tags.extend(crs.get_bake_image_tags())
