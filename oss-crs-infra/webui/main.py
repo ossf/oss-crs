@@ -123,6 +123,13 @@ def _log_snapshot(run_id: str, snapshot: dict) -> None:
         pass
 
 
+def _discard_snapshot_log(run_id: str) -> None:
+    try:
+        (LOG_DIR / f"{run_id}.jsonl").unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
 def _persist_run_meta(run: "RunState") -> None:
     """Persist the small per-run record needed to rehydrate after a restart.
 
@@ -253,6 +260,8 @@ async def register_run(run_id: str, request: Request):
     log.info(
         "registered run %s (target=%s, %d CRSs)", run_id, run.target, len(run.crs_names)
     )
+    # Otherwise _rehydrate() would bring the cleared telemetry back on restart.
+    _discard_snapshot_log(run_id)
     _persist_run_meta(run)
     return {"status": "ok"}
 
