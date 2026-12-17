@@ -24,11 +24,17 @@ def test_additional_env_value_resolution_reports_unset_references() -> None:
 
     assert additional_env_value_is_resolved("${SET_TOKEN}", host_envs)
     assert additional_env_value_is_resolved("${OPTIONAL_TOKEN:-fallback}", host_envs)
+    assert additional_env_value_is_resolved("${OPTIONAL_TOKEN-fallback}", host_envs)
+    assert additional_env_value_is_resolved("${OPTIONAL_TOKEN:+alt}", host_envs)
+    assert additional_env_value_is_resolved("${OPTIONAL_TOKEN+alt}", host_envs)
     assert additional_env_value_is_resolved("$$ESCAPED_TOKEN", host_envs)
     assert not additional_env_value_is_resolved("${MISSING_TOKEN}", host_envs)
+    assert not additional_env_value_is_resolved("${MISSING_TOKEN:?err}", host_envs)
     assert unresolved_env_references("${MISSING_TOKEN}-${SET_TOKEN}", host_envs) == {
         "MISSING_TOKEN"
     }
+    assert unresolved_env_references("${MISSING_TOKEN+alt}", host_envs) == set()
+    assert unresolved_env_references("${MISSING_TOKEN:+alt}", host_envs) == set()
 
 
 def test_build_target_env_compose_overrides_build_step_and_system_wins() -> None:
