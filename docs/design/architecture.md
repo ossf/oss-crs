@@ -225,6 +225,7 @@ LiteLLM integration modes:
 
 - `credits_used` is determined by the number/kind of tokens and LiteLLM's model cost map. `prompt_tokens`/`completion_tokens` come straight from provider `usage` in the spend logs. The total number of tokens is always prompt + completion. Models missing from the cost map report `credits_used == 0` alongside real token counts.
 - The report lags live traffic by at most one poll interval: the sidecar performs a final forced poll on shutdown.
+- If LiteLLM cannot be queried, the report keeps the last values it read.
 
 ### Pinned Infrastructure Images
 

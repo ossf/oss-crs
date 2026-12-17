@@ -92,8 +92,12 @@ def get_available_models() -> list[str]:
         return []
 
 
-def get_key_spend(api_key: str) -> float:
-    """Fetch cumulative spend for a single key via /key/info."""
+def get_key_spend(api_key: str) -> float | None:
+    """Fetch cumulative spend for a single key via /key/info.
+
+    Returns None when the request fails, so callers can tell an outage from
+    a key that has spent nothing.
+    """
     url = f"{LITELLM_API_URL}/key/info"
     headers = {
         "Authorization": f"Bearer {LITELLM_MASTER_KEY}",
@@ -111,7 +115,7 @@ def get_key_spend(api_key: str) -> float:
         return 0.0
     except requests.exceptions.RequestException as e:
         print(f"Error fetching spend for key: {e}")
-        return 0.0
+        return None
 
 
 def _today_str() -> str:
@@ -132,12 +136,12 @@ def get_key_tokens(
     api_key: str,
     start_date: str | None = None,
     end_date: str | None = None,
-) -> tuple[int, int]:
+) -> tuple[int, int] | None:
     """Fetch cumulative (prompt, completion) tokens for a key.
 
     Sums ``prompt_tokens``/``completion_tokens`` in
     LiteLLM's spend logs per CRS, filtered by the api_key.
-    Any error yields (0, 0).
+    Returns None when the request fails.
     """
     if not api_key:
         return (0, 0)
@@ -168,25 +172,37 @@ def get_key_tokens(
         return prompt, completion
     except Exception as e:
         print(f"Error fetching token usage for key: {e}")
-        return (0, 0)
+        return None
 
 
 def collect_spend_summary(
     key_requests: dict[str, dict],
     start_date: str | None = None,
     end_date: str | None = None,
+    previous: dict | None = None,
 ) -> dict:
-    """Build spend summary by querying per-key spend and tokens from LiteLLM."""
+    """Build spend summary by querying per-key spend and tokens from LiteLLM.
+
+    Spend and tokens are cumulative, so when a query fails the CRS keeps its
+    value from ``previous`` (the last summary) instead of dropping to zero.
+    """
     crs_summary: dict[str, dict[str, float | int]] = {}
     total_spend = 0.0
     total_prompt = 0
     total_completion = 0
     start = start_date or _today_str()
     end = end_date or _end_date_str()
+    previous_crs = (previous or {}).get("crs", {})
     for crs_name, info in key_requests.items():
         api_key = str(info.get("api_key", ""))
         spend = get_key_spend(api_key) if api_key else 0.0
-        prompt, completion = get_key_tokens(api_key, start, end) if api_key else (0, 0)
+        tokens = get_key_tokens(api_key, start, end) if api_key else (0, 0)
+        last = previous_crs.get(crs_name, {})
+        if spend is None:
+            spend = last.get("credits_used", 0.0)
+        if tokens is None:
+            tokens = (last.get("prompt_tokens", 0), last.get("completion_tokens", 0))
+        prompt, completion = tokens
         crs_summary[crs_name] = {
             "credits_used": round(spend, 6),
             "prompt_tokens": prompt,
@@ -220,14 +236,20 @@ def write_spend_summary(summary: dict) -> None:
     os.replace(tmp_path, SPEND_REPORT_PATH)
 
 
-def _poll_and_persist(key_requests: dict[str, dict], start_date: str) -> None:
+def _poll_and_persist(
+    key_requests: dict[str, dict], start_date: str, previous: dict | None = None
+) -> dict:
     """One poll cycle: collect the spend summary and persist it.
 
     Shared by the polling loop and the shutdown path so the final flush
-    exercises exactly the same code as every poll.
+    exercises exactly the same code as every poll. Returns the summary, to be
+    passed as ``previous`` to the next cycle.
     """
-    summary = collect_spend_summary(key_requests, start_date=start_date)
+    summary = collect_spend_summary(
+        key_requests, start_date=start_date, previous=previous
+    )
     write_spend_summary(summary)
+    return summary
 
 
 def main():
@@ -270,13 +292,14 @@ def main():
     run_start_date = _today_str()
 
     # Poll LiteLLM spend and tokens, keep writing host-recoverable summary.
+    summary: dict | None = None
     while not _SHUTDOWN:
-        _poll_and_persist(key_requests, run_start_date)
+        summary = _poll_and_persist(key_requests, run_start_date, summary)
         time.sleep(max(SPEND_POLL_INTERVAL_SEC, 1))
 
     # Final flush: capture traffic from the last partial interval
     try:
-        _poll_and_persist(key_requests, run_start_date)
+        _poll_and_persist(key_requests, run_start_date, summary)
     except Exception as e:
         print(f"Error in final spend flush: {e}")
 

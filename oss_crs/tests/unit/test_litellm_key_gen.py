@@ -92,15 +92,64 @@ def test_collect_uses_exclusive_end_date(keygen: ModuleType) -> None:
     assert seen["end_date"] > seen["start_date"]
 
 
-def test_get_key_tokens_fail_open(keygen: ModuleType) -> None:
+def test_failed_queries_are_not_reported_as_zero(keygen: ModuleType) -> None:
     with mock.patch.object(
         keygen.requests,
         "get",
         side_effect=requests.exceptions.ConnectionError("down"),
     ):
-        assert keygen.get_key_tokens("k1") == (0, 0)
-        assert keygen.get_key_spend("k1") == 0.0
+        assert keygen.get_key_tokens("k1") is None
+        assert keygen.get_key_spend("k1") is None
     assert keygen.get_key_tokens("") == (0, 0)
+
+
+def test_outage_keeps_last_reported_usage(
+    keygen: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A poll that cannot reach LiteLLM, such as the final flush after the
+    proxy died, must not overwrite the report with zeros."""
+    report = tmp_path / "spend.json"
+    monkeypatch.setattr(keygen, "SPEND_REPORT_PATH", str(report))
+    requests_by_crs = {"a": {"api_key": "k1"}}
+
+    def healthy(url: str, **_kwargs: object) -> mock.MagicMock:
+        if url.endswith("/key/info"):
+            return _spend_response(2.0)
+        return _logs_response([{"prompt_tokens": 100, "completion_tokens": 50}])
+
+    with mock.patch.object(keygen.requests, "get", side_effect=healthy):
+        summary = keygen._poll_and_persist(requests_by_crs, "2026-09-04")
+    with mock.patch.object(
+        keygen.requests,
+        "get",
+        side_effect=requests.exceptions.ConnectionError("down"),
+    ):
+        keygen._poll_and_persist(requests_by_crs, "2026-09-04", summary)
+
+    expected = {"credits_used": 2.0, "prompt_tokens": 100, "completion_tokens": 50}
+    on_disk = json.loads(report.read_text())
+    assert on_disk["crs"]["a"] == expected
+    assert on_disk["totals"] == expected
+
+
+def test_partial_outage_updates_what_succeeded(keygen: ModuleType) -> None:
+    previous = {
+        "crs": {"a": {"credits_used": 1.0, "prompt_tokens": 10, "completion_tokens": 5}}
+    }
+    with (
+        mock.patch.object(keygen, "get_key_spend", return_value=3.0),
+        mock.patch.object(keygen, "get_key_tokens", return_value=None),
+    ):
+        summary = keygen.collect_spend_summary(
+            {"a": {"api_key": "k1"}, "b": {"api_key": "k2"}}, previous=previous
+        )
+    assert summary["crs"]["a"] == {
+        "credits_used": 3.0,
+        "prompt_tokens": 10,
+        "completion_tokens": 5,
+    }
+    # Never reported before, so there is nothing to keep.
+    assert summary["crs"]["b"]["prompt_tokens"] == 0
 
 
 def test_collect_matches_spend_logs_end_to_end(
@@ -146,8 +195,11 @@ def test_poll_and_persist_delegates(keygen: ModuleType) -> None:
         ) as collect,
         mock.patch.object(keygen, "write_spend_summary") as write,
     ):
-        keygen._poll_and_persist({"a": {"api_key": "k"}}, "2026-09-04")
-    collect.assert_called_once_with({"a": {"api_key": "k"}}, start_date="2026-09-04")
+        last = {"crs": {}}
+        keygen._poll_and_persist({"a": {"api_key": "k"}}, "2026-09-04", last)
+    collect.assert_called_once_with(
+        {"a": {"api_key": "k"}}, start_date="2026-09-04", previous=last
+    )
     write.assert_called_once_with({"ok": True})
 
 
