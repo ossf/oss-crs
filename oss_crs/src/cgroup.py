@@ -167,10 +167,14 @@ def generate_docker_config_commands() -> list[tuple[str, str]]:
     config_path = get_docker_daemon_config_path()
     current_config = read_docker_daemon_config() or {}
 
-    # Add cgroupfs driver option
-    exec_opts = current_config.get("exec-opts", [])
-    if "native.cgroupdriver=cgroupfs" not in exec_opts:
-        exec_opts.append("native.cgroupdriver=cgroupfs")
+    # Replace any cgroup driver that is already set instead of adding a second
+    # one: Docker before v28 uses the first value it finds.
+    exec_opts = [
+        opt
+        for opt in current_config.get("exec-opts", [])
+        if opt.partition("=")[0].strip().lower() != "native.cgroupdriver"
+    ]
+    exec_opts.append("native.cgroupdriver=cgroupfs")
     current_config["exec-opts"] = exec_opts
 
     new_config = json.dumps(current_config, indent=2)
