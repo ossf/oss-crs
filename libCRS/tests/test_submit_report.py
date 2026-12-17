@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MIT
 import tarfile
+from pathlib import Path
 
 import pytest
 
@@ -64,6 +65,22 @@ def test_directory_collision_gets_counter_suffix(tmp_path):
 
     assert first == reports / "run-1.tar.gz"
     assert second == reports / "run-1_1.tar.gz"
+
+
+@pytest.mark.parametrize("relative", [".", "..", "sub/.."])
+def test_relative_directory_is_named_after_the_directory(
+    tmp_path, monkeypatch, relative
+):
+    src = tmp_path / "run-1"
+    (src / "sub").mkdir(parents=True)
+    (src / "a.txt").write_text("a")
+    reports = tmp_path / "reports"
+    monkeypatch.chdir(src / "sub" if relative == ".." else src)
+
+    dst = submit_report(Path(relative), reports)
+
+    assert dst == reports / "run-1.tar.gz"
+    assert _members(dst) == ["a.txt", "sub"]
 
 
 def test_missing_path_raises(tmp_path):

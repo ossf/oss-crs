@@ -49,7 +49,8 @@ def submit_report(src: Path, reports_dir: Path) -> Path:
         raise FileNotFoundError(f"submit report: path does not exist: {src}")
 
     if src.is_dir():
-        base = src.name
+        # Resolve first so "." and ".." are named after the directory they mean.
+        base = src.resolve().name
     elif src.is_file():
         base = src.stem or src.name
     else:
