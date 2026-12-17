@@ -29,6 +29,12 @@ Names refer to server definitions in `registry/mcp/`. A non-empty list requires
 `llm_config.litellm.mode: internal`; missing/null LLM configuration and external
 mode fail validation.
 
+> **Note:** `registry/mcp/` does not ship with built-in server definitions by
+> default—`ast_grep` above is an illustrative example. Before referencing a
+> server in `mcp_servers` and running `oss-crs prepare`, create its definition
+> file at `registry/mcp/<name>.yaml` (for example, `registry/mcp/ast_grep.yaml`)
+> as shown below.
+
 Each CRS gets its own server instance. For example, the configuration above
 creates service `mcp-crs-bug-finding-claude-code-ast_grep` and gateway/DNS alias
 `crs_bug_finding_claude_code_ast_grep`. Hyphens in the CRS name become underscores

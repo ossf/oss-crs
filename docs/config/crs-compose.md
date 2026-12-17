@@ -119,7 +119,9 @@ crs-bug-finding-claude-code:
 ```
 
 A non-empty list requires internal LLM mode. Missing/null `llm_config` and
-external mode fail configuration validation.
+external mode fail configuration validation. Note that `registry/mcp/` ships
+empty by default (`ast_grep` above is an example), so you must create
+`registry/mcp/<name>.yaml` before referencing a server here.
 
 Each CRS gets its own server containers and namespaced gateway aliases.
 Server names allow only ASCII letters, digits, and underscores. See
