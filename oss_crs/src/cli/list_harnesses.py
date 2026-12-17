@@ -298,6 +298,9 @@ def _handle_list_harnesses_locked(target: Target, cache_dir: Path) -> bool:
         if image_tag is None:
             _error(f"Failed to build OSS-Fuzz project image: {target.name}")
             return False
+        # The metadata describes the artifacts about to be removed. Drop it first,
+        # so that a failed compile cannot leave it vouching for a partial build.
+        metadata_file.unlink(missing_ok=True)
         _clear_build_artifacts(cache_dir, image_tag)
         out_dir.mkdir(parents=True, exist_ok=True)
         if not _compile_project(target, image_tag, out_dir):
