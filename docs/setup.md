@@ -27,7 +27,7 @@ oss-crs setup --check
 | Option | Description |
 |--------|-------------|
 | `--check` | Only check current status without making changes |
-| `-y`, `--yes` | Automatically accept all prompts (non-interactive mode) |
+| `-y`, `--yes` | Automatically accept all prompts and skip the optional LLM proxy configuration (non-interactive mode) |
 
 ## What Setup Does
 
