@@ -138,14 +138,14 @@ export CLAUDE_CODE_OAUTH_TOKEN=<your-oauth-token>
 
 ```bash
 uv run oss-crs prepare \
-  --compose-file ./example/crs-bug-finding-claude-code/compose.yaml
+  --compose-file ./example/crs-bug-finding-claude-code/compose-oauth.yaml
 
 uv run oss-crs build-target \
-  --compose-file ./example/crs-bug-finding-claude-code/compose.yaml \
+  --compose-file ./example/crs-bug-finding-claude-code/compose-oauth.yaml \
   --fuzz-proj-path ./oss-fuzz/projects/libxml2
 
 uv run oss-crs run \
-  --compose-file ./example/crs-bug-finding-claude-code/compose.yaml \
+  --compose-file ./example/crs-bug-finding-claude-code/compose-oauth.yaml \
   --fuzz-proj-path ./oss-fuzz/projects/libxml2 \
   --target-harness xml
 ```
@@ -154,15 +154,15 @@ uv run oss-crs run \
 
 ```bash
 uv run oss-crs prepare \
-  --compose-file ./example/crs-claude-code/compose.yaml
+  --compose-file ./example/crs-claude-code/compose-oauth.yaml
 
 uv run oss-crs build-target \
-  --compose-file ./example/crs-claude-code/compose.yaml \
+  --compose-file ./example/crs-claude-code/compose-oauth.yaml \
   --fuzz-proj-path ./oss-fuzz/projects/libxml2 \
   --incremental-build
 
 uv run oss-crs run \
-  --compose-file ./example/crs-claude-code/compose.yaml \
+  --compose-file ./example/crs-claude-code/compose-oauth.yaml \
   --fuzz-proj-path ./oss-fuzz/projects/libxml2 \
   --target-harness xml \
   --incremental-build
