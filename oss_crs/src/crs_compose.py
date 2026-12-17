@@ -48,13 +48,14 @@ from .cgroup import (
 from .constants import (
     ALPINE_IMAGE,
     OSS_CRS_ALPINE_TAG,
+    OSS_CRS_DEPS_IMAGE,
     OSS_CRS_INFRA_SIDECAR_IMAGES,
     OSS_CRS_INTERNAL_LLM_IMAGES,
     OSS_CRS_INTERNAL_LLM_SIDECAR_IMAGES,
     SUBMITTED_ARTIFACT_DIR_NAMES,
 )
 from .templates.renderer import OSS_CRS_ROOT_PATH
-from .libcrs_nix import build_deps_image
+from .libcrs_nix import build_deps_image, deps_image_exists, docker_available
 
 import docker
 import docker.errors
@@ -1030,6 +1031,16 @@ class CRSCompose:
         if resolved_options is None:
             return False
         sanitizer, _, _ = resolved_options
+
+        # CRS builder Dockerfiles copy libCRS from the local oss-crs-deps image,
+        # which only `prepare` builds. Without it BuildKit tries to pull it from
+        # Docker Hub and fails with a confusing "pull access denied".
+        if docker_available() and not deps_image_exists():
+            print(
+                f"Error: the {OSS_CRS_DEPS_IMAGE} image was not found. "
+                "Run `oss-crs prepare` with this compose file first."
+            )
+            return False
 
         # Normalize build_id at library boundary; generate timestamp-based ID if not provided
         build_id = normalize_run_id(build_id) if build_id else generate_run_id()
