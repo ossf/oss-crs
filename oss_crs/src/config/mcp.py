@@ -314,11 +314,18 @@ def ensure_mcp_server_image(
         if dockerfile is not None:
             command.extend(["-f", str(dockerfile)])
         command.extend(["-t", server.resolved_image, str(source_dir)])
-        result = subprocess.run(
-            command,
-            capture_output=True,
-            text=True,
-        )
+        try:
+            result = subprocess.run(
+                command,
+                capture_output=True,
+                text=True,
+                timeout=600,
+            )
+        except subprocess.TimeoutExpired:
+            return (
+                f"Timed out building MCP server image '{server.image}' "
+                f"for server '{server.name}' from {source_dir}"
+            )
         if result.returncode != 0:
             return (
                 f"Failed to build MCP server image '{server.image}' "
@@ -326,10 +333,17 @@ def ensure_mcp_server_image(
                 f"{result.stderr}"
             )
         return None
-    inspect = subprocess.run(
-        ["docker", "image", "inspect", server.image],
-        capture_output=True,
-    )
+    try:
+        inspect = subprocess.run(
+            ["docker", "image", "inspect", server.image],
+            capture_output=True,
+            timeout=30,
+        )
+    except subprocess.TimeoutExpired:
+        return (
+            f"Timed out inspecting MCP server image '{server.image}' "
+            f"for server '{server.name}'"
+        )
     if inspect.returncode == 0:
         return None
     if no_pull:
@@ -337,11 +351,18 @@ def ensure_mcp_server_image(
             f"MCP server image '{server.image}' for server '{server.name}' "
             f"is not present locally and pulls are disabled (--no-pull)"
         )
-    pull = subprocess.run(
-        ["docker", "pull", server.image],
-        capture_output=True,
-        text=True,
-    )
+    try:
+        pull = subprocess.run(
+            ["docker", "pull", server.image],
+            capture_output=True,
+            text=True,
+            timeout=300,
+        )
+    except subprocess.TimeoutExpired:
+        return (
+            f"Timed out pulling MCP server image '{server.image}' "
+            f"for server '{server.name}'"
+        )
     if pull.returncode != 0:
         return (
             f"Failed to pull MCP server image '{server.image}' "
