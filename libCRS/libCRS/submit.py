@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 import os
 import logging
+import signal
 import tarfile
 import tempfile
 import time
@@ -138,12 +139,21 @@ class SubmitHelper:
                 SubmitData(file_path=file_path, content_hash=content_hash)
             )
 
-    def __flush(self, batch_time: float, batch_size: int) -> bool:
+    def __flush(
+        self, batch_time: float, batch_size: int, force: bool = False
+    ) -> bool:
         cur_queue: list[SubmitData] = []
         with self.queue_lock:
-            should_flush = len(self.queue) >= batch_size or (
-                len(self.queue) > 0
-                and (time.time() - self._last_flush_time) >= batch_time
+            should_flush = (
+                bool(self.queue)
+                if force
+                else (
+                    len(self.queue) >= batch_size
+                    or (
+                        len(self.queue) > 0
+                        and (time.time() - self._last_flush_time) >= batch_time
+                    )
+                )
             )
             if not should_flush:
                 return False
@@ -198,11 +208,21 @@ class SubmitHelper:
         )
         observer.start()
 
+        prev_sigterm = None
+        is_main = threading.current_thread() is threading.main_thread()
+        if is_main:
+            def _handle_sigterm(_signum, _frame):
+                raise SystemExit(0)
+
+            prev_sigterm = signal.signal(signal.SIGTERM, _handle_sigterm)
+
         try:
             while True:
                 time.sleep(batch_time)
                 self.__flush(batch_time, batch_size)
         finally:
+            if is_main and prev_sigterm is not None:
+                signal.signal(signal.SIGTERM, prev_sigterm)
             observer.stop()
             observer.join()
-            self.__flush(batch_time, batch_size)
+            self.__flush(batch_time, batch_size, force=True)

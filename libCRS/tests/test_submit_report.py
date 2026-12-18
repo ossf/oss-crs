@@ -85,3 +85,52 @@ def test_submit_report_routes_through_local_crs_utils(tmp_path, monkeypatch):
 def test_register_submit_dir_rejects_report(tmp_path):
     with pytest.raises(ValueError, match="not supported for reports"):
         LocalCRSUtils().register_submit_dir(DataType.REPORT, tmp_path / "reports")
+
+
+def test_submit_helper_force_flush_ignores_batch_time(tmp_path):
+    import hashlib
+    from libCRS.submit import SubmitHelper
+
+    src_dir = tmp_path / "src"
+    src_dir.mkdir()
+    submit_dir = tmp_path / "submit"
+    submit_dir.mkdir()
+    pov = src_dir / "crash-1"
+    pov.write_bytes(b"boom")
+
+    helper = SubmitHelper(submit_dir)
+    helper._SubmitHelper__enqueue_file(pov)
+    # Without force, high batch_time and batch_size suppress flush.
+    assert helper._SubmitHelper__flush(batch_time=60, batch_size=100) is False
+    assert list(submit_dir.iterdir()) == []
+
+    # Forced shutdown flush submits pending items immediately.
+    assert helper._SubmitHelper__flush(batch_time=60, batch_size=100, force=True) is True
+    expected = hashlib.md5(b"boom").hexdigest()
+    assert (submit_dir / expected).read_bytes() == b"boom"
+
+
+def test_register_dir_flushes_pending_file_on_sigterm(tmp_path, monkeypatch):
+    import hashlib
+    import os
+    import signal
+    from libCRS.submit import SubmitHelper
+
+    watch_dir = tmp_path / "watch"
+    watch_dir.mkdir()
+    submit_dir = tmp_path / "submit"
+    submit_dir.mkdir()
+    pov = watch_dir / "crash-1"
+    pov.write_bytes(b"sigterm-pov")
+
+    def send_sigterm(_seconds):
+        os.kill(os.getpid(), signal.SIGTERM)
+
+    monkeypatch.setattr("libCRS.submit.time.sleep", send_sigterm)
+    helper = SubmitHelper(submit_dir)
+    with pytest.raises(SystemExit) as exc:
+        helper.register_dir(watch_dir, batch_time=60, batch_size=100)
+
+    assert exc.value.code == 0
+    expected = hashlib.md5(b"sigterm-pov").hexdigest()
+    assert (submit_dir / expected).read_bytes() == b"sigterm-pov"
