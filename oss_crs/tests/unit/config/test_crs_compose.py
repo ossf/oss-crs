@@ -294,3 +294,30 @@ class TestExtraCACerts:
         )
         reparsed = CRSComposeConfig.from_dict(config.to_dict())
         assert reparsed.extra_ca_certs == "/etc/pki/corp-root.pem"
+
+
+class TestCRSComposeDockerRegistryValidation:
+    """Tests for docker_registry field in CRSComposeConfig."""
+
+    @staticmethod
+    def _compose_data(docker_registry: str) -> dict:
+        return {
+            "run_env": "local",
+            "docker_registry": docker_registry,
+            "oss_crs_infra": {"cpuset": "0-1", "memory": "8G"},
+        }
+
+    def test_rejects_empty_docker_registry(self):
+        with pytest.raises(ValidationError, match="docker_registry cannot be empty"):
+            CRSComposeConfig.from_dict(self._compose_data(""))
+
+    @pytest.mark.parametrize(
+        "registry", ["local", "ghcr.io", "docker.io/library", "localhost:5000"]
+    )
+    def test_accepts_valid_registries(self, registry):
+        config = CRSComposeConfig.from_dict(self._compose_data(registry))
+        assert config.docker_registry == registry
+
+    def test_rejects_invalid_scheme(self):
+        with pytest.raises(ValidationError, match="must not contain a URL scheme"):
+            CRSComposeConfig.from_dict(self._compose_data("https://ghcr.io"))
