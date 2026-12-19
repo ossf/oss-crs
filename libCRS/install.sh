@@ -49,5 +49,7 @@ fi
 
 if [ "$INSTALL_PYTHON" = true ]; then
   # Install as importable package for Python API consumers
-  uv pip install --system "$SCRIPT_DIR"
+  # Ubuntu 24.04 marks the system Python as externally managed (PEP 668);
+  # this runs in a build container, so installing into it is intended.
+  uv pip install --system --break-system-packages "$SCRIPT_DIR"
 fi
