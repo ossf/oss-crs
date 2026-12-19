@@ -208,17 +208,17 @@ class SubmitHelper:
         )
         observer.start()
 
+        stop_event = threading.Event()
         prev_sigterm = None
         is_main = threading.current_thread() is threading.main_thread()
         if is_main:
             def _handle_sigterm(_signum, _frame):
-                raise SystemExit(0)
+                stop_event.set()
 
             prev_sigterm = signal.signal(signal.SIGTERM, _handle_sigterm)
 
         try:
-            while True:
-                time.sleep(batch_time)
+            while not stop_event.wait(batch_time):
                 self.__flush(batch_time, batch_size)
         finally:
             if is_main and prev_sigterm is not None:
