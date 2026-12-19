@@ -110,10 +110,11 @@ def test_submit_helper_force_flush_ignores_batch_time(tmp_path):
     assert (submit_dir / expected).read_bytes() == b"boom"
 
 
-def test_register_dir_flushes_pending_file_on_sigterm(tmp_path, monkeypatch):
+def test_register_dir_flushes_pending_file_on_sigterm(tmp_path):
     import hashlib
     import os
     import signal
+    import threading
     from libCRS.submit import SubmitHelper
 
     watch_dir = tmp_path / "watch"
@@ -123,14 +124,46 @@ def test_register_dir_flushes_pending_file_on_sigterm(tmp_path, monkeypatch):
     pov = watch_dir / "crash-1"
     pov.write_bytes(b"sigterm-pov")
 
-    def send_sigterm(_seconds):
-        os.kill(os.getpid(), signal.SIGTERM)
-
-    monkeypatch.setattr("libCRS.submit.time.sleep", send_sigterm)
-    helper = SubmitHelper(submit_dir)
-    with pytest.raises(SystemExit) as exc:
+    timer = threading.Timer(0.05, os.kill, args=(os.getpid(), signal.SIGTERM))
+    timer.start()
+    try:
+        helper = SubmitHelper(submit_dir)
         helper.register_dir(watch_dir, batch_time=60, batch_size=100)
+    finally:
+        timer.cancel()
 
-    assert exc.value.code == 0
     expected = hashlib.md5(b"sigterm-pov").hexdigest()
     assert (submit_dir / expected).read_bytes() == b"sigterm-pov"
+
+
+def test_register_dir_completes_inflight_flush_on_sigterm(tmp_path, monkeypatch):
+    import hashlib
+    import os
+    import signal
+    import libCRS.submit as submit_mod
+    from libCRS.submit import SubmitHelper
+
+    watch_dir = tmp_path / "watch"
+    watch_dir.mkdir()
+    submit_dir = tmp_path / "submit"
+    submit_dir.mkdir()
+    (watch_dir / "pov-1").write_bytes(b"first-item")
+    (watch_dir / "pov-2").write_bytes(b"second-item")
+
+    real_rsync = submit_mod.rsync_copy
+    calls = 0
+
+    def sigterm_mid_flush(src, dst):
+        nonlocal calls
+        calls += 1
+        real_rsync(src, dst)
+        if calls == 1:
+            os.kill(os.getpid(), signal.SIGTERM)
+
+    monkeypatch.setattr(submit_mod, "rsync_copy", sigterm_mid_flush)
+    helper = SubmitHelper(submit_dir)
+    helper.register_dir(watch_dir, batch_time=0.05, batch_size=100)
+
+    for payload in (b"first-item", b"second-item"):
+        expected = hashlib.md5(payload).hexdigest()
+        assert (submit_dir / expected).read_bytes() == payload
