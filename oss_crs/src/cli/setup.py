@@ -176,7 +176,7 @@ def controller_setup_step() -> SetupStep:
         commands=lambda: [
             (
                 "Enable controllers at oss-crs level",
-                f'echo "+cpuset +memory" | sudo tee {oss_crs_path}/cgroup.subtree_control',
+                (["sudo", "tee", f"{oss_crs_path}/cgroup.subtree_control"], "+cpuset +memory\n"),
             )
         ],
     )
@@ -211,10 +211,25 @@ class SetupRunner:
         detail_text = f" - {detail}" if detail else ""
         self.console.print(f"  [{icon}] {label}{detail_text}")
 
-    def run_command(self, description: str, command: str) -> bool:
+    def run_command(
+        self,
+        description: str,
+        command: str | list[str] | tuple[list[str], str],
+    ) -> bool:
         """Run a command with user confirmation."""
+        stdin_input: Optional[str] = None
+        if isinstance(command, tuple):
+            argv, stdin_input = command
+            display_cmd = " ".join(argv)
+        elif isinstance(command, list):
+            argv = command
+            display_cmd = " ".join(argv)
+        else:
+            argv = shlex.split(command)
+            display_cmd = command
+
         self.console.print(f"\n{yellow('Action:')} {description}")
-        self.console.print(f"[dim]Command:[/dim] {command}")
+        self.console.print(f"[dim]Command:[/dim] {display_cmd}")
 
         answer = confirm("Run this command?", auto_confirm=self.yes)
         if answer is None:
@@ -226,7 +241,11 @@ class SetupRunner:
 
         try:
             result = subprocess.run(
-                shlex.split(command), capture_output=True, text=True, timeout=120
+                argv,
+                input=stdin_input,
+                capture_output=True,
+                text=True,
+                timeout=120,
             )
             if result.returncode == 0:
                 self.console.print(green("Success"))
