@@ -166,11 +166,11 @@ $ libCRS submit-build-output <src_path> <dst_path>
 | Argument | Description |
 |---|---|
 | `src_path` | Source file/directory path inside the container |
-| `dst_path` | Destination path on the build output filesystem |
+| `dst_path` | Destination path on the build output filesystem, relative to it (e.g. `asan/build`) |
 
 **Example** — Submit a compiled binary after target build:
 ```bash
-$ libCRS submit-build-output /out/fuzzer /fuzzer
+$ libCRS submit-build-output /out/fuzzer fuzzer
 ```
 
 #### `download-build-output` ✅
@@ -183,12 +183,12 @@ $ libCRS download-build-output <src_path> <dst_path>
 
 | Argument | Description |
 |---|---|
-| `src_path` | Source path on the build output filesystem |
+| `src_path` | Source path on the build output filesystem, relative to it (e.g. `asan/build`) |
 | `dst_path` | Destination path inside the container |
 
 **Example** — Retrieve a compiled binary during the run phase:
 ```bash
-$ libCRS download-build-output /fuzzer /opt/fuzzer
+$ libCRS download-build-output fuzzer /opt/fuzzer
 ```
 
 #### `download-source` ✅
@@ -225,11 +225,11 @@ $ libCRS skip-build-output <dst_path>
 
 | Argument | Description |
 |---|---|
-| `dst_path` | Path on the build output filesystem to skip |
+| `dst_path` | Path on the build output filesystem to skip, relative to it |
 
 **Example** — Skip an optional build output:
 ```bash
-$ libCRS skip-build-output /optional-sanitizer-build
+$ libCRS skip-build-output optional-sanitizer-build
 ```
 
 ---
@@ -644,10 +644,10 @@ JSON, so use `--json --max-output-chars 0` when parsing output in scripts.
 cd /src && make CC=afl-clang-fast
 
 # Submit the compiled binary
-libCRS submit-build-output /src/target /target
+libCRS submit-build-output /src/target target
 
 # If an optional build is not needed, skip it
-libCRS skip-build-output /optional-target
+libCRS skip-build-output optional-target
 ```
 
 ### During Run Phase
@@ -657,7 +657,7 @@ libCRS skip-build-output /optional-target
 # run.sh — executed during oss-crs run
 
 # Retrieve build outputs
-libCRS download-build-output /target /opt/target
+libCRS download-build-output target /opt/target
 
 # Set up shared directories for inter-container communication
 libCRS register-shared-dir /shared-corpus corpus

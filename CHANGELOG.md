@@ -104,6 +104,7 @@ stricter subset of Keep a Changelog).
   `_relative_repo_hint`).
 
 ### Fixed
+- `libCRS submit-build-output`, `skip-build-output` and `download-build-output` now reject a path that resolves outside the build output directory (for example `/fuzzer`) with a clear error, instead of writing to or reading from the container root. Absolute paths that are already inside the directory still work. The examples in `docs/design/libCRS.md` now use relative paths.
 - Auto-generated run and build ids now carry 6 random characters after the timestamp instead of 2 (e.g. `1739819274ab3kq9`), so runs started in the same second no longer have a 1-in-1296 chance of sharing a run directory and Docker Compose project name. Ids passed via `--run-id`/`--build-id` and existing run directories are unaffected.
 - Runner/builder OS mismatch for targets pinned to a newer base image. Fixes glibc symbol mismatch errors
 - Builder and runner sidecar APIs now reject path-like CRS, harness, and
