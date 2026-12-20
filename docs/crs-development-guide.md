@@ -493,6 +493,13 @@ uv run oss-crs artifacts \
   --fuzz-proj-path ~/oss-fuzz/projects/libxml2 \
   --target-harness xml
 
+# 5. Group the submitted PoVs into unique bugs
+uv run oss-crs dedup-povs \
+  --compose-file ./my-crs-compose.yaml \
+  --fuzz-proj-path ~/oss-fuzz/projects/libxml2 \
+  --target-harness xml \
+  --latest
+
 # Optional: pass POVs, diffs, or seed files to CRS containers
 uv run oss-crs run \
   --compose-file ./my-crs-compose.yaml \

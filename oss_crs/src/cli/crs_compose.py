@@ -15,6 +15,7 @@ from ..utils import get_console, log_success, log_error, log_warning, log_dim
 from .artifacts import handle_artifacts
 from .archive import handle_archive
 from .clean import add_clean_command, handle_clean
+from .dedup_povs import add_dedup_povs_command, handle_dedup_povs
 from .setup import add_setup_command, handle_setup
 from .export import handle_export
 from .import_cmd import handle_import
@@ -881,6 +882,9 @@ def cli() -> bool | int:
     add_run_command(subparsers)
     add_artifacts_command(subparsers)
     add_archive_command(subparsers)
+    add_dedup_povs_command(
+        subparsers, add_common_arguments, add_target_resolution_arguments
+    )
     add_check_command(subparsers)
     add_export_command(subparsers)
     add_import_command(subparsers)
@@ -935,7 +939,7 @@ def cli() -> bool | int:
         return handle_import(args)
 
     # Skip CRS repo init for commands that don't need it
-    skip_crs_init = args.command in ("artifacts", "archive")
+    skip_crs_init = args.command in ("artifacts", "archive", "dedup-povs")
     crs_compose = CRSCompose.from_yaml_file(
         args.compose_file,
         args.work_dir,
@@ -1053,6 +1057,13 @@ def cli() -> bool | int:
         return handle_archive(
             args, crs_compose, target, unharnessed=args.target_harness is None
         )
+    elif args.command == "dedup-povs":
+        try:
+            target = init_target_from_args(args)
+        except ValueError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return False
+        return handle_dedup_povs(args, crs_compose, target)
     elif args.command == "export":
         return handle_export(args, crs_compose)
     elif args.command == "check":

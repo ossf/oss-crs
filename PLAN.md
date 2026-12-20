@@ -83,7 +83,7 @@ Features that will significantly improve the platform's utility for real-world c
 | Service | Status | Purpose |
 |---|---|---|
 | **Seed Deduplication** | 📝 Planned | Cross-CRS seed deduplication to reduce redundant fuzzing effort |
-| **PoV Verification / Deduplication** | 📝 Planned | Verify crash inputs and deduplicate bugs found by multiple CRSs |
+| **PoV Verification / Deduplication** | Post-run via `oss-crs dedup-povs` | Verify crash inputs and deduplicate bugs found by multiple CRSs; a live in-run service is still planned |
 | **WebUI Dashboard** | 📝 Planned | Real-time monitoring: coverage metrics, bug candidates, PoV status, LLM usage |
 
 ### Bug-Fixing Pipeline
@@ -129,7 +129,7 @@ Features that will significantly improve the platform's utility for real-world c
 ## Known Limitations
 
 1. **No cross-CRS runtime data sharing** — `fetch` / `register-fetch-dir` are stubs, so ensembled CRSs cannot share seeds or PoVs during a campaign.
-2. **No crash deduplication** — multiple CRSs in an ensemble may report the same bug independently.
+2. **No live crash deduplication** — multiple CRSs in an ensemble may report the same bug independently during a run; `oss-crs dedup-povs` groups them afterwards.
 3. **No campaign monitoring** — no WebUI or dashboard to observe progress in real-time.
 4. **No patching pipeline** — bug-fixing CRS types cannot yet execute `apply-patch-build`.
 5. **Single deployment target** — only `local` (Docker Compose) is functional; Azure is config-supported but not implemented.

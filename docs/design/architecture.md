@@ -242,9 +242,17 @@ To update, pull the new digest with `skopeo inspect` and update `constants.py`.
 
 Will provide cross-CRS seed deduplication to avoid redundant fuzzing effort across CRSs in an ensemble.
 
-### 📝 PoV Verification/Deduplication Service (Planned)
+### PoV Verification/Deduplication
 
-Will verify proof-of-vulnerability inputs and deduplicate crashes found by multiple CRSs, providing a unified view of unique bugs.
+`oss-crs dedup-povs` verifies the proof-of-vulnerability inputs of a run and deduplicates crashes found by multiple CRSs, providing a unified view of unique bugs. It works on the host from a run's `SUBMIT_DIR`s:
+
+1. PoVs from every non-triage CRS are merged by content hash.
+2. Each PoV is replayed with OSS-Fuzz's `reproduce` in one network-less `base-runner` container. All PoVs use the same reference build, so stack traces are comparable across CRSs.
+3. Crashes with the same type and top stack frames (3 by default, sanitizer and libc frames excluded) become one bug.
+
+The report records which CRSs found each bug and the smallest PoV for it. Timeouts are grouped into one bug because their stacks are not stable, and crashes without usable frames are never merged.
+
+A live service that deduplicates during the run is still planned. Until then, use a `bug-finding-triage` CRS when other CRSs in the ensemble need deduplicated PoVs.
 
 ### 📝 WebUI (Planned)
 
