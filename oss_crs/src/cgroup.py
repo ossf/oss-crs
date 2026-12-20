@@ -190,7 +190,7 @@ def generate_docker_config_commands() -> list[tuple[str, str]]:
     commands.append(
         (
             "Write Docker daemon configuration",
-            f"echo '{new_config}' | sudo tee {config_path}",
+            (["sudo", "tee", str(config_path)], f"{new_config}\n"),
         )
     )
 
@@ -217,7 +217,7 @@ def generate_cgroup_setup_commands() -> list[tuple[str, str]]:
     commands.append(
         (
             "Enable cpuset and memory controllers at user service level",
-            f'echo "+cpuset +memory" | sudo tee {user_service}/cgroup.subtree_control',
+            (["sudo", "tee", f"{user_service}/cgroup.subtree_control"], "+cpuset +memory\n"),
         )
     )
 
@@ -238,7 +238,7 @@ def generate_cgroup_setup_commands() -> list[tuple[str, str]]:
     commands.append(
         (
             "Enable cpuset and memory controllers at oss-crs level",
-            f'echo "+cpuset +memory" | tee {oss_crs_path}/cgroup.subtree_control',
+            (["tee", f"{oss_crs_path}/cgroup.subtree_control"], "+cpuset +memory\n"),
         )
     )
 
