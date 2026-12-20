@@ -81,6 +81,8 @@ def check_docker_driver() -> CheckResult:
         return CheckResult(ok=False, detail="Docker not found in PATH")
     elif driver == "timeout":
         return CheckResult(ok=False, detail="Docker daemon not responding")
+    elif driver.startswith("unreachable"):
+        return CheckResult(ok=False, detail=f"Docker daemon not reachable: {driver.removeprefix("unreachable").lstrip(": ")}")
     elif is_cgroupfs:
         return CheckResult(ok=True, detail="cgroupfs")
     else:
@@ -540,3 +542,4 @@ def add_setup_command(subparsers) -> None:
 def handle_setup(args) -> bool:
     """Handle the setup command."""
     return SetupRunner(yes=args.yes).run(check_only=args.check)
+
