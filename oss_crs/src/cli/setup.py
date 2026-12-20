@@ -82,7 +82,11 @@ def check_docker_driver() -> CheckResult:
     elif driver == "timeout":
         return CheckResult(ok=False, detail="Docker daemon not responding")
     elif driver.startswith("unreachable"):
-        return CheckResult(ok=False, detail=f"Docker daemon not reachable: {driver.removeprefix("unreachable").lstrip(": ")}")
+        reason = driver.removeprefix("unreachable").lstrip(": ")
+        detail = "Docker daemon not reachable"
+        if reason:
+            detail += f": {reason}"
+        return CheckResult(ok=False, detail=detail)
     elif is_cgroupfs:
         return CheckResult(ok=True, detail="cgroupfs")
     else:
