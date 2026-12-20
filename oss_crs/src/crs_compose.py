@@ -726,22 +726,6 @@ class CRSCompose:
         ).encode()
         return hashlib.sha256(payload).hexdigest()
 
-    def _read_build_metadata(
-        self, target: Target, build_id: str, sanitizer: str
-    ) -> Optional[dict]:
-        metadata_path = self._get_build_metadata_path(
-            target, build_id, sanitizer, create_parent=False
-        )
-        if not metadata_path.is_file():
-            return None
-        try:
-            content = json.loads(metadata_path.read_text())
-        except (json.JSONDecodeError, OSError):
-            return None
-        if not isinstance(content, dict):
-            return None
-        return content
-
     def _prepare_build_fetch_dir(
         self,
         target: Target,
