@@ -24,41 +24,8 @@ from .ui import MultiTaskProgress, TaskResult
 from .utils import generate_random_name, log_warning
 from . import ui
 
-TEMPLATES_DIR = Path(__file__).parent / "templates"
-# oss-fuzz sparse checkout fetched by scripts/setup-third-party.sh
-THIRD_PARTY_OSS_FUZZ = Path(__file__).parent.parent.parent / "third_party" / "oss-fuzz"
-
-# Scripts sourced from oss-fuzz: dst_name → path relative to THIRD_PARTY_OSS_FUZZ
-OSS_FUZZ_SCRIPTS = {
-    "compile": "infra/base-images/base-builder/compile",
-    "replay_build.sh": "infra/base-images/base-builder/replay_build.sh",
-    "make_build_replayable.py": "infra/base-images/base-builder/make_build_replayable.py",
-    "reproduce": "infra/base-images/base-runner/reproduce",
-    "run_fuzzer": "infra/base-images/base-runner/run_fuzzer",
-    "parse_options.py": "infra/base-images/base-runner/parse_options.py",
-}
-
-# Custom scripts from our templates directory.
-CUSTOM_SCRIPTS = ["oss_crs_handler.sh", "oss_crs_builder_server.py"]
-
 SHARED_LOCK_DIR_MODE = 0o1777
 SHARED_LOCK_FILE_MODE = 0o666
-
-
-def _ensure_third_party_oss_fuzz() -> bool:
-    """Auto-fetch oss-fuzz third-party scripts if not present."""
-    if (THIRD_PARTY_OSS_FUZZ / ".git").is_dir():
-        return True
-    setup_script = (
-        THIRD_PARTY_OSS_FUZZ.parent.parent / "scripts" / "setup-third-party.sh"
-    )
-    if not setup_script.exists():
-        return False
-    result = subprocess.run(
-        ["bash", str(setup_script)],
-        cwd=str(setup_script.parent.parent),
-    )
-    return result.returncode == 0
 
 
 @contextmanager
@@ -617,23 +584,6 @@ class Target:
         finally:
             tmp_dockerfile.unlink(missing_ok=True)
 
-    @staticmethod
-    def _resolve_script_path(dst_name: str) -> Optional[Path]:
-        """Resolve the source path for a script to copy into the snapshot.
-
-        For oss-fuzz scripts: sourced from third_party/oss-fuzz/.
-        For custom scripts: always uses templates directory.
-        Returns None if the script cannot be found.
-        """
-        if dst_name in CUSTOM_SCRIPTS:
-            return TEMPLATES_DIR / dst_name
-
-        if dst_name in OSS_FUZZ_SCRIPTS:
-            candidate = THIRD_PARTY_OSS_FUZZ / OSS_FUZZ_SCRIPTS[dst_name]
-            if candidate.exists():
-                return candidate
-        return None
-
     def get_target_env(self) -> dict:
         ret = {
             "name": self.name,
@@ -850,9 +800,3 @@ class Target:
             return env_vars.get(key, match.group(0))
 
         return re.sub(r"\$(\w+)|\$\{([^}]+)\}", repl, value)
-
-    @staticmethod
-    def _atomic_write_text(path: Path, content: str) -> None:
-        tmp_path = path.with_name(f"{path.name}.tmp-{uuid.uuid4().hex}")
-        tmp_path.write_text(content)
-        tmp_path.replace(path)
