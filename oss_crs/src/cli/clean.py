@@ -74,21 +74,25 @@ def _dir_size(path: Path) -> str:
                 total += f.stat().st_size
     except PermissionError:
         # Fall back to docker to read root-owned files
-        result = subprocess.run(
-            [
-                "docker",
-                "run",
-                "--rm",
-                "-v",
-                f"{path}:/data:ro",
-                OSS_CRS_ALPINE_TAG,
-                "du",
-                "-sb",
-                "/data",
-            ],
-            capture_output=True,
-            text=True,
-        )
+        try:
+            result = subprocess.run(
+                [
+                    "docker",
+                    "run",
+                    "--rm",
+                    "-v",
+                    f"{path}:/data:ro",
+                    OSS_CRS_ALPINE_TAG,
+                    "du",
+                    "-sb",
+                    "/data",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+        except (subprocess.TimeoutExpired, OSError):
+            return "unknown"
         if result.returncode == 0:
             try:
                 total = int(result.stdout.split()[0])
