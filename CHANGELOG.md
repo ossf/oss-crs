@@ -104,6 +104,7 @@ stricter subset of Keep a Changelog).
   `_relative_repo_hint`).
 
 ### Fixed
+- The builder sidecar no longer reports "Patch applied successfully" for a patch it skipped. When the project's `WORKDIR` is a subdirectory of its git clone, `git apply` silently ignored patch paths outside it and exited 0, so the unpatched code was built. Patches relative to `WORKDIR` and patches relative to the clone root are now both applied in full, or the command fails.
 - Auto-generated run and build ids now carry 6 random characters after the timestamp instead of 2 (e.g. `1739819274ab3kq9`), so runs started in the same second no longer have a 1-in-1296 chance of sharing a run directory and Docker Compose project name. Ids passed via `--run-id`/`--build-id` and existing run directories are unaffected.
 - Runner/builder OS mismatch for targets pinned to a newer base image. Fixes glibc symbol mismatch errors
 - Builder and runner sidecar APIs now reject path-like CRS, harness, and

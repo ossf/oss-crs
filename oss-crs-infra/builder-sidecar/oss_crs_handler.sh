@@ -14,6 +14,31 @@ fi
 
 $GIT config --global --add safe.directory '*' >/dev/null 2>&1 || true
 
+# When WORKDIR is a subdirectory of a git clone, `git apply` resolves patch paths
+# from the clone root, skips the files outside WORKDIR and still exits 0. Dry-run
+# first. When only some files would be skipped, the others start with WORKDIR's
+# path, so the patch is relative to the clone root. Otherwise apply it relative to
+# WORKDIR (outer clone hidden from git), then relative to the clone root.
+git_apply() {
+    local log="$RESPONSE_DIR/patch_error.log" top
+    if LC_ALL=C $GIT apply --check --whitespace=nowarn --verbose "$@" "$PATCH_FILE" 2>"$log" &&
+        ! grep -q "^Skipped patch" "$log"; then
+        $GIT apply --whitespace=nowarn --verbose "$@" "$PATCH_FILE" 2>"$log"
+        return
+    fi
+    grep -q "^Skipped patch" "$log" || return 1
+    top="$($GIT rev-parse --show-toplevel)" || return 1
+    if grep -q "^Checking patch" "$log" &&
+        (cd "$top" && $GIT apply --whitespace=nowarn --verbose "$@" "$PATCH_FILE") 2>>"$log"; then
+        return
+    fi
+    if GIT_CEILING_DIRECTORIES="$(dirname "$(pwd -P)")" \
+        $GIT apply --whitespace=nowarn --verbose "$@" "$PATCH_FILE" 2>>"$log"; then
+        return
+    fi
+    (cd "$top" && $GIT apply --whitespace=nowarn --verbose "$@" "$PATCH_FILE") 2>>"$log"
+}
+
 # 1. Apply patch
 if [ ! -f "$PATCH_FILE" ]; then
     echo "ERROR: Patch file not found: $PATCH_FILE" >&2
@@ -32,12 +57,12 @@ if [ -s "$PATCH_FILE" ]; then
     # This handles RTS-instrumented pom.xml diffs, trailing whitespace in
     # ground-truth patches, and minor context shifts from prior patch steps.
     PATCH_APPLIED=false
-    if $GIT apply --whitespace=nowarn --verbose "$PATCH_FILE" 2>"$RESPONSE_DIR/patch_error.log"; then
+    if git_apply; then
         PATCH_APPLIED=true
     else
         echo "WARN: strict git apply failed, retrying with -C1:" >&2
         cat "$RESPONSE_DIR/patch_error.log" >&2
-        if $GIT apply --whitespace=nowarn --verbose -C1 "$PATCH_FILE" 2>"$RESPONSE_DIR/patch_error.log"; then
+        if git_apply -C1; then
             PATCH_APPLIED=true
         else
             echo "WARN: git apply -C1 also failed, trying patch binary:" >&2
