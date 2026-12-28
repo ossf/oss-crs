@@ -12,6 +12,7 @@ import docker.errors
 from ..constants import (
     OSS_CRS_ALPINE_TAG,
 )
+from ..docker_bin import docker_cmd
 from ..run_index import find_prunable_links, unlink_if_dangling
 from ..utils import (
     confirm,
@@ -79,8 +80,7 @@ def _dir_size(path: Path) -> str:
     except PermissionError:
         # Fall back to docker to read root-owned files
         result = subprocess.run(
-            [
-                "docker",
+            docker_cmd(
                 "run",
                 "--rm",
                 "-v",
@@ -89,7 +89,7 @@ def _dir_size(path: Path) -> str:
                 "du",
                 "-sb",
                 "/data",
-            ],
+            ),
             capture_output=True,
             text=True,
         )
