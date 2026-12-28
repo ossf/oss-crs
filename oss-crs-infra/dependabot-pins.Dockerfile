@@ -5,7 +5,7 @@
 # Mapping to constants.py: litellm-database -> LITELLM_IMAGE, postgres ->
 # POSTGRES_IMAGE, alpine -> ALPINE_IMAGE, nixos/nix -> NIX_BUILDER_IMAGE (also
 # the default ARG in libCRS/deps.Dockerfile).
-FROM ghcr.io/berriai/litellm-database@sha256:932c54440654f8f8466a85887612d95dcfb04ae2fc01257844332f4bf3b96986  # v1.109.1
-FROM postgres@sha256:2ea8630df176ad090ec92136dee850397c5af8781e4bcf2e4162593691c61bbc  # 18.7
-FROM alpine@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf  # 3.24.4
-FROM nixos/nix@sha256:b49cb33f3a7e5cf3933ad8774529de0e3807ec5cf54987aa7ccdfb49f2fc55ed  # 2.35.6
+FROM ghcr.io/berriai/litellm-database@sha256:7fe8fd8c8a43235e36f252fa5866ffa93d2474fdcd602a992b0468ef641ad063  # v1.108.35
+FROM postgres@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc  # 18.7
+FROM alpine@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e  # 3.25.1
+FROM nixos/nix@sha256:c6d705b3a31501522d4492c4c136d785618a593ea0f30a6be1cbf3e5d8e0fc90  # 2.36.1
