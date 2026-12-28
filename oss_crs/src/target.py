@@ -142,7 +142,9 @@ def git_trust_env(config_dir: Path):
 
 
 def extract_name_from_proj_path(proj_path: str) -> str:
-    return Path(proj_path).name
+    # abspath, not resolve: "." and ".." get the directory's real name, while a
+    # symlinked project keeps the name the user passed.
+    return Path(os.path.abspath(proj_path)).name
 
 
 class Target:
