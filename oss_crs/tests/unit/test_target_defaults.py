@@ -3,11 +3,42 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+import pytest
+
 from oss_crs.src.target import Target, extract_name_from_proj_path
 
 
 def test_extract_name_from_project_path_is_platform_neutral() -> None:
     assert extract_name_from_proj_path(str(Path("projects") / "libxml2")) == "libxml2"
+
+
+@pytest.mark.parametrize(
+    ("cwd", "proj_path"),
+    [
+        ("libxml2", "."),
+        ("libxml2", "./"),
+        ("libxml2/sub", ".."),
+        ("", "libxml2/sub/.."),
+    ],
+)
+def test_target_name_from_relative_project_path(
+    tmp_path: Path, monkeypatch, cwd: str, proj_path: str
+) -> None:
+    (tmp_path / "libxml2" / "sub").mkdir(parents=True)
+    work_dir = tmp_path / "work"
+    monkeypatch.chdir(tmp_path / cwd)
+
+    target = Target(work_dir, Path(proj_path), None)
+
+    assert target.name == "libxml2"
+    assert target.work_dir == work_dir / "targets" / "libxml2"
+
+
+def test_target_name_keeps_symlink_name(tmp_path: Path) -> None:
+    (tmp_path / "real").mkdir()
+    (tmp_path / "alias").symlink_to(tmp_path / "real")
+
+    assert extract_name_from_proj_path(str(tmp_path / "alias")) == "alias"
 
 
 def test_target_env_uses_fixed_defaults_without_project_yaml(tmp_path: Path) -> None:
