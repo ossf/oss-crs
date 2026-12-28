@@ -1543,3 +1543,33 @@ def test_extra_ca_not_mounted_into_infra_sidecars(monkeypatch, tmp_path: Path) -
             continue
         for volume in service.get("volumes") or []:
             assert "/etc/oss-crs/ca" not in volume, f"{name} must not mount the CA dir"
+
+
+def test_sidecar_emits_crs_builders_and_resources_for_ensemble(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """Ensemble builds sharing a builder name get per-CRS sidecar maps."""
+    import json
+
+    _patch_renderer(monkeypatch)
+    crs_a = _make_crs(tmp_path, "crs-alpha", builder_names=["default-build"])
+    crs_b = _make_crs(tmp_path, "crs-beta", builder_names=["default-build"])
+    crs_compose = _make_crs_compose(tmp_path, [crs_a, crs_b])
+
+    rendered, _ = _render(crs_compose, _make_target(tmp_path), tmp_path)
+
+    sidecar_env = yaml.safe_load(rendered)["services"]["oss-crs-builder-sidecar"][
+        "environment"
+    ]
+    env_map = dict(item.split("=", 1) for item in sidecar_env if "=" in item)
+
+    crs_builders = json.loads(env_map["CRS_BUILDERS"])
+    crs_resources = json.loads(env_map["CRS_RESOURCES"])
+
+    assert set(crs_builders) == {"crs-alpha", "crs-beta"}
+    assert "default-build" in crs_builders["crs-alpha"]
+    assert "default-build" in crs_builders["crs-beta"]
+    assert crs_resources == {
+        "crs-alpha": {"cpuset": "2-7", "memory": "8G"},
+        "crs-beta": {"cpuset": "2-7", "memory": "8G"},
+    }

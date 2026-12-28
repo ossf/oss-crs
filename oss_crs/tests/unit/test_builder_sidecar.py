@@ -56,6 +56,7 @@ def _make_test_client():
 
     # Reset global state between tests so job_results don't bleed across tests
     server.job_results.clear()
+    server._allocated_rebuild_ids.clear()
 
     return TestClient(server.app)
 
@@ -427,14 +428,15 @@ class TestBuildEndpoint:
         patch_content = b"my patch bytes"
         project = os.environ.get("PROJECT_NAME", "unknown")
         sanitizer = os.environ.get("SANITIZER", "unknown")
+        crs_name = "test-crs"
         hasher = hashlib.sha256()
-        hasher.update(f"{project}:{sanitizer}:{TEST_BUILDER_NAME}:".encode())
+        hasher.update(f"{project}:{sanitizer}:{crs_name}:{TEST_BUILDER_NAME}:".encode())
         hasher.update(patch_content)
         expected_id = hasher.hexdigest()[:12]
 
         client = _make_test_client()
         files = {"patch": ("patch.diff", patch_content, "application/octet-stream")}
-        data = {"crs_name": "test-crs", "builder_name": TEST_BUILDER_NAME}
+        data = {"crs_name": crs_name, "builder_name": TEST_BUILDER_NAME}
         resp = client.post("/build", files=files, data=data)
         assert resp.json()["id"] == expected_id
 
@@ -495,7 +497,8 @@ class TestBuildCacheRebuildId:
         import server
 
         server.job_results.clear()
-        job_id = server._make_job_id(self._PATCH, TEST_BUILDER_NAME)
+        server._allocated_rebuild_ids.clear()
+        job_id = server._make_job_id(self._PATCH, TEST_BUILDER_NAME, TEST_CRS_NAME)
 
         # Real files so stage_cached_rebuild has something to hardlink.
         rdir = rebuild_output_dir(rebuild_out, TEST_CRS_NAME, cached_rid)
@@ -986,3 +989,188 @@ class TestErrorFormat:
         response = client.get("/status/totally-unknown-id")
         assert response.status_code == 404
         assert "error" in response.json()
+
+
+class TestCrsIsolationAndConcurrency:
+    """Tests for per-CRS isolation, rebuild_id allocation, and validation."""
+
+    def test_same_patch_different_crs_gets_distinct_build_ids(self, tmp_path):
+        client = _make_test_client()
+        files_a = {"patch": ("patch.diff", b"shared patch", "application/octet-stream")}
+        files_b = {"patch": ("patch.diff", b"shared patch", "application/octet-stream")}
+        with patch.dict(os.environ, {"REBUILD_OUT_DIR": str(tmp_path)}):
+            resp_a = client.post(
+                "/build",
+                files=files_a,
+                data={"crs_name": "crs-alpha", "builder_name": TEST_BUILDER_NAME},
+            )
+            resp_b = client.post(
+                "/build",
+                files=files_b,
+                data={"crs_name": "crs-beta", "builder_name": TEST_BUILDER_NAME},
+            )
+        assert resp_a.status_code == 200
+        assert resp_b.status_code == 200
+        assert resp_a.json()["id"] != resp_b.json()["id"]
+
+    def test_same_patch_different_crs_gets_distinct_test_ids(self, tmp_path):
+        client = _make_test_client()
+        files_a = {"patch": ("patch.diff", b"shared patch", "application/octet-stream")}
+        files_b = {"patch": ("patch.diff", b"shared patch", "application/octet-stream")}
+        with patch.dict(os.environ, {"REBUILD_OUT_DIR": str(tmp_path)}):
+            resp_a = client.post(
+                "/test",
+                files=files_a,
+                data={"crs_name": "crs-alpha", "builder_name": TEST_BUILDER_NAME},
+            )
+            resp_b = client.post(
+                "/test",
+                files=files_b,
+                data={"crs_name": "crs-beta", "builder_name": TEST_BUILDER_NAME},
+            )
+        assert resp_a.status_code == 200
+        assert resp_b.status_code == 200
+        assert resp_a.json()["id"] != resp_b.json()["id"]
+
+    def test_concurrent_builds_reserve_distinct_rebuild_ids(self, tmp_path):
+        import server
+
+        client = _make_test_client()
+        with (
+            patch.dict(os.environ, {"REBUILD_OUT_DIR": str(tmp_path)}),
+            patch.object(server._executor, "submit") as mock_submit,
+        ):
+            r1 = client.post(
+                "/build",
+                files={"patch": ("p1.diff", b"patch one", "application/octet-stream")},
+                data={"crs_name": TEST_CRS_NAME, "builder_name": TEST_BUILDER_NAME},
+            )
+            r2 = client.post(
+                "/build",
+                files={"patch": ("p2.diff", b"patch two", "application/octet-stream")},
+                data={"crs_name": TEST_CRS_NAME, "builder_name": TEST_BUILDER_NAME},
+            )
+            next_rid = server._reserve_rebuild_id(TEST_CRS_NAME, None)
+        assert r1.status_code == 200
+        assert r2.status_code == 200
+        assert mock_submit.call_count == 2
+        assert next_rid == 3
+
+    def test_non_positive_rebuild_id_rejected(self):
+        client = _make_test_client()
+        for bad_id in ("0", "-3"):
+            r_build = client.post(
+                "/build",
+                files={"patch": ("p.diff", b"patch", "application/octet-stream")},
+                data={
+                    "crs_name": TEST_CRS_NAME,
+                    "builder_name": TEST_BUILDER_NAME,
+                    "rebuild_id": bad_id,
+                },
+            )
+            r_test = client.post(
+                "/test",
+                files={"patch": ("p.diff", b"patch", "application/octet-stream")},
+                data={
+                    "crs_name": TEST_CRS_NAME,
+                    "builder_name": TEST_BUILDER_NAME,
+                    "rebuild_id": bad_id,
+                },
+            )
+            assert r_build.status_code == 400
+            assert "detail" in r_build.json()
+            assert r_test.status_code == 400
+            assert "detail" in r_test.json()
+
+    def test_crs_builders_json_isolation_and_autodetect(self):
+        import json
+        import docker_ops
+        import server
+
+        crs_builders = {
+            "crs-alpha": {
+                "default-build": {
+                    "image": "alpha-builder:latest",
+                    "context": "/ctx/alpha",
+                    "dockerfile": "/ctx/alpha/Dockerfile",
+                    "version": "1.0",
+                }
+            },
+            "crs-beta": {
+                "default-build": {
+                    "image": "beta-builder:latest",
+                    "context": "/ctx/beta",
+                    "dockerfile": "/ctx/beta/Dockerfile",
+                    "version": "2.0",
+                }
+            },
+        }
+        with patch.dict(os.environ, {"CRS_BUILDERS": json.dumps(crs_builders)}):
+            assert server._resolve_builder_name("", "crs-alpha") == "default-build"
+            assert server._resolve_builder_name("", "crs-beta") == "default-build"
+            assert (
+                docker_ops._builder_env("BASE_IMAGE", "default-build", "crs-alpha")
+                == "alpha-builder:latest"
+            )
+            assert (
+                docker_ops._builder_env("BASE_IMAGE", "default-build", "crs-beta")
+                == "beta-builder:latest"
+            )
+
+    def test_crs_resources_enforced_and_unknown_crs_rejected(self, tmp_path):
+        import json
+        import server
+
+        client = _make_test_client()
+        crs_resources = {"crs-alpha": {"cpuset": "0-1", "memory": "4G"}}
+        with (
+            patch.dict(
+                os.environ,
+                {
+                    "CRS_RESOURCES": json.dumps(crs_resources),
+                    "REBUILD_OUT_DIR": str(tmp_path),
+                },
+            ),
+            patch.object(server._executor, "submit") as mock_submit,
+        ):
+            ok_resp = client.post(
+                "/build",
+                files={"patch": ("p.diff", b"patch", "application/octet-stream")},
+                data={
+                    "crs_name": "crs-alpha",
+                    "builder_name": TEST_BUILDER_NAME,
+                    "cpuset": "0-15",
+                    "mem_limit": "64G",
+                },
+            )
+            bad_resp = client.post(
+                "/build",
+                files={"patch": ("p.diff", b"patch", "application/octet-stream")},
+                data={
+                    "crs_name": "unknown-crs",
+                    "builder_name": TEST_BUILDER_NAME,
+                },
+            )
+        assert ok_resp.status_code == 200
+        submitted_args = mock_submit.call_args.args
+        assert "0-1" in submitted_args
+        assert "4G" in submitted_args
+        assert bad_resp.status_code == 400
+        assert "detail" in bad_resp.json()
+
+    def test_build_patched_fuzz_proj_image_cleans_temp_dir(self, tmp_path):
+        import docker_ops
+
+        mock_client = MagicMock()
+        mock_client.images.build.return_value = (MagicMock(), [])
+        with (
+            patch("docker_ops.docker.from_env", return_value=mock_client),
+            patch("docker_ops.tempfile.tempdir", str(tmp_path)),
+        ):
+            docker_ops._build_patched_fuzz_proj_image(
+                b"diff --git a/f b/f\n",
+                builder_name=TEST_BUILDER_NAME,
+                crs_name=TEST_CRS_NAME,
+            )
+        remaining = list(tmp_path.glob("oss-crs-fuzz-proj-patch-*"))
+        assert remaining == []
