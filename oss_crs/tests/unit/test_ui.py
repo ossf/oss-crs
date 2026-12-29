@@ -39,6 +39,63 @@ def test_run_added_tasks_can_ignore_cleanup_failure() -> None:
     assert result.success is True
 
 
+def test_run_added_tasks_keeps_interrupt_when_cleanup_succeeds() -> None:
+    progress = MultiTaskProgress(tasks=[], title="test")
+
+    progress.add_task(
+        "main",
+        lambda p: TaskResult(
+            success=True,
+            output="found",
+            interrupted=True,
+            interrupt_reason="early_exit",
+        ),
+    )
+    progress.add_cleanup_task("cleanup", lambda p: TaskResult(success=True))
+
+    result = progress.run_added_tasks()
+
+    assert result.success is True
+    assert result.interrupted is True
+    assert result.interrupt_reason == "early_exit"
+    assert result.output == "found"
+
+
+def test_run_added_tasks_reports_cleanup_failure_after_interrupt() -> None:
+    progress = MultiTaskProgress(tasks=[], title="test")
+
+    progress.add_task(
+        "main",
+        lambda p: TaskResult(
+            success=True, interrupted=True, interrupt_reason="early_exit"
+        ),
+    )
+    progress.add_cleanup_task("cleanup", lambda p: TaskResult(success=False, error="x"))
+
+    result = progress.run_added_tasks()
+
+    assert result.success is False
+    assert result.error == "x"
+
+
+def test_run_added_tasks_keeps_interrupt_when_cleanup_failure_ignored() -> None:
+    progress = MultiTaskProgress(tasks=[], title="test")
+
+    progress.add_task(
+        "main",
+        lambda p: TaskResult(
+            success=True, interrupted=True, interrupt_reason="early_exit"
+        ),
+    )
+    progress.add_cleanup_task("cleanup", lambda p: TaskResult(success=False, error="x"))
+
+    result = progress.run_added_tasks(cleanup_failure_is_error=False)
+
+    assert result.success is True
+    assert result.interrupted is True
+    assert result.interrupt_reason == "early_exit"
+
+
 def test_docker_compose_down_prunes_project_scoped_images(monkeypatch) -> None:
     progress = MultiTaskProgress(tasks=[], title="test")
     docker_cmds: list[list[str]] = []
