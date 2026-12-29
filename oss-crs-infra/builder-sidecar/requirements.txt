@@ -1,5 +1,5 @@
-fastapi>=0.165.2
-uvicorn>=0.55.0
+fastapi>=0.168.5
+uvicorn>=0.58.0
 docker>=7.2.0
 pydantic>=2.14.4
-python-multipart>=0.0.34
+python-multipart>=0.0.37
