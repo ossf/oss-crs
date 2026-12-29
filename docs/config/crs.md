@@ -279,8 +279,12 @@ Defines the operating mode for targets:
 
 | Value | Description |
 |-------|-------------|
-| `full` | Full mode |
-| `delta` | Delta mode |
+| `full` | Analyze the target as a whole, without a reference diff |
+| `delta` | Analyze a change to the target, described by a reference diff passed with `--diff`. OSS-CRS stages the diff but does not apply it; see [Delta Mode and the Reference Diff](../crs-development-guide.md#delta-mode-and-the-reference-diff) |
+
+`supported_target.mode` is currently descriptive: OSS-CRS does not check it
+against whether `--diff` was passed. To make `oss-crs run` refuse to start
+without a diff, list `diff` in `required_inputs`.
 
 ### TargetLanguage
 
