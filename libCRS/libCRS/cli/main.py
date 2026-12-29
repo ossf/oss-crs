@@ -1,7 +1,11 @@
 # SPDX-License-Identifier: MIT
+import hashlib
 import json
 import os
+import signal
 import sys
+import tempfile
+import time
 import argparse
 from pathlib import Path
 from ..base import DataType, SourceType, CRSUtils
@@ -20,20 +24,94 @@ def init_crs_utils() -> CRSUtils:
         )
 
 
+def _submit_pids_dir() -> Path:
+    submit_dir = os.environ.get("OSS_CRS_SUBMIT_DIR", "")
+    scope = (
+        hashlib.md5(submit_dir.encode()).hexdigest()[:12] if submit_dir else "default"
+    )
+    return Path(tempfile.gettempdir()) / f"libcrs-submit-{os.getuid()}-{scope}"
+
+
+def _is_submit_daemon_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+        if stat.rpartition(")")[2].split()[0] == "Z":
+            return False
+    except (OSError, IndexError):
+        pass
+    return True
+
+
+def _is_register_submit_proc(pid: int) -> bool:
+    try:
+        cmdline = Path(f"/proc/{pid}/cmdline").read_bytes()
+    except OSError:
+        return True
+    return b"register-submit-dir" in cmdline
+
+
 class DaemonContext:
-    def __init__(self, log_path: str | None = None):
+    def __init__(
+        self,
+        log_path: str | None = None,
+        pid_dir: Path | None = None,
+        wait_ready: bool = False,
+    ):
         self.log_path = log_path
+        self.pid_dir = pid_dir
+        self.wait_ready = wait_ready
         self.log_file = None
+        self.pid_file: Path | None = None
+        self._ready_fd: int | None = None
+
+    def notify_ready(self) -> None:
+        if self._ready_fd is not None:
+            fd = self._ready_fd
+            self._ready_fd = None
+            try:
+                os.write(fd, b"1")
+            finally:
+                os.close(fd)
 
     def __enter__(self):
+        read_fd = write_fd = -1
+        if self.wait_ready:
+            read_fd, write_fd = os.pipe()
+
         pid = os.fork()
         if pid > 0:
-            # Parent exits immediately
-            print(f"Started daemon with PID: {pid}")
+            if self.wait_ready:
+                os.close(write_fd)
+                ready = os.read(read_fd, 1)
+                os.close(read_fd)
+                if ready != b"1":
+                    if self.pid_dir is not None:
+                        (self.pid_dir / f"{pid}.pid").unlink(missing_ok=True)
+                    print("Failed to start daemon", file=sys.stderr)
+                    os._exit(1)
+            print(f"Started daemon with PID: {pid}", flush=True)
             os._exit(0)  # Use os._exit to avoid cleanup in parent
 
         # Child continues as daemon
+        if self.wait_ready:
+            os.close(read_fd)
+            self._ready_fd = write_fd
         os.setsid()
+
+        if self.pid_dir is not None:
+            self.pid_dir.mkdir(parents=True, exist_ok=True)
+            my_pid = os.getpid()
+            tmp = self.pid_dir / f".{my_pid}.tmp"
+            target = self.pid_dir / f"{my_pid}.pid"
+            tmp.write_text(str(my_pid))
+            os.replace(tmp, target)
+            self.pid_file = target
 
         # Redirect stdout/stderr to log file or /dev/null
         if self.log_path:
@@ -41,6 +119,13 @@ class DaemonContext:
         else:
             self.log_file = open(os.devnull, "w")
 
+        # Redirect both OS fds (0/1/2) and Python streams so pipe callers see EOF on parent exit.
+        devnull_fd = os.open(os.devnull, os.O_RDONLY)
+        os.dup2(devnull_fd, 0)
+        os.close(devnull_fd)
+        log_fd = self.log_file.fileno()
+        os.dup2(log_fd, 1)
+        os.dup2(log_fd, 2)
         sys.stdout = self.log_file
         sys.stderr = self.log_file
         sys.stdin = open(os.devnull, "r")
@@ -48,14 +133,88 @@ class DaemonContext:
         return self
 
     def __exit__(self, exc_type, exc_val, exc_tb):
+        if self._ready_fd is not None:
+            os.close(self._ready_fd)
+            self._ready_fd = None
         if self.log_file:
             self.log_file.close()
+        if self.pid_file is not None:
+            self.pid_file.unlink(missing_ok=True)
         return False
 
 
 def register_submit_dir(crs_utils, args):
-    with DaemonContext(log_path=args.log):
-        crs_utils.register_submit_dir(args.type, args.path)
+    with DaemonContext(
+        log_path=args.log, pid_dir=_submit_pids_dir(), wait_ready=True
+    ) as daemon:
+        crs_utils.register_submit_dir(
+            args.type, args.path, on_ready=daemon.notify_ready
+        )
+
+
+def _submit_dir_progress() -> tuple[tuple[str, int], ...]:
+    submit_dir = os.environ.get("OSS_CRS_SUBMIT_DIR", "")
+    if not submit_dir:
+        return ()
+    root = Path(submit_dir)
+    try:
+        dirs = [root, *(p for p in root.iterdir() if p.is_dir())]
+        return tuple(sorted((str(p), p.stat().st_mtime_ns) for p in dirs))
+    except OSError:
+        return ()
+
+
+def stop_submit_dirs(timeout: float = 30.0) -> int:
+    pid_dir = _submit_pids_dir()
+    if not pid_dir.exists():
+        return 0
+
+    pending: list[tuple[int, Path]] = []
+    for pid_file in sorted(pid_dir.glob("*.pid")):
+        try:
+            pid = int(pid_file.read_text().strip())
+        except (OSError, ValueError):
+            pid_file.unlink(missing_ok=True)
+            continue
+        if (
+            pid == os.getpid()
+            or not _is_submit_daemon_alive(pid)
+            or not _is_register_submit_proc(pid)
+        ):
+            pid_file.unlink(missing_ok=True)
+            continue
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pid_file.unlink(missing_ok=True)
+            continue
+        pending.append((pid, pid_file))
+
+    last_progress = _submit_dir_progress()
+    deadline = None if timeout <= 0 else time.monotonic() + timeout
+    while pending and (deadline is None or time.monotonic() < deadline):
+        still_pending: list[tuple[int, Path]] = []
+        for pid, pid_file in pending:
+            if not pid_file.exists():
+                continue
+            if not _is_submit_daemon_alive(pid):
+                pid_file.unlink(missing_ok=True)
+                continue
+            still_pending.append((pid, pid_file))
+        pending = still_pending
+        if pending:
+            progress = _submit_dir_progress()
+            if progress != last_progress:
+                last_progress = progress
+                if timeout > 0:
+                    deadline = time.monotonic() + timeout
+            time.sleep(0.05)
+
+    if pending:
+        pids = ", ".join(str(pid) for pid, _ in pending)
+        print(f"Timed out waiting for submit-dir daemon(s): {pids}", file=sys.stderr)
+        return 1
+    return 0
 
 
 def register_fetch_dir(crs_utils, args):
@@ -330,6 +489,22 @@ def main():
     )
     register_submit_dir_parser.set_defaults(
         func=lambda args: register_submit_dir(crs_utils, args)
+    )
+
+    # stop-submit-dirs command (flush and wait for active submit-dir daemons)
+    stop_submit_dirs_parser = subparsers.add_parser(
+        "stop-submit-dirs",
+        help="Stop active register-submit-dir daemons after flushing pending files",
+    )
+    stop_submit_dirs_parser.add_argument(
+        "--timeout",
+        type=float,
+        default=30.0,
+        help="Stall timeout in seconds with no copy progress "
+        "(0 disables timeout; default: 30)",
+    )
+    stop_submit_dirs_parser.set_defaults(
+        func=lambda args: sys.exit(stop_submit_dirs(timeout=args.timeout))
     )
 
     # register-shared-dir command (share a directory between containers in a CRS)
@@ -758,6 +933,10 @@ def main():
 
     if args.command is None:
         parser.print_help()
+        return
+
+    if args.command == "stop-submit-dirs":
+        args.func(args)
         return
 
     if args.command == "mcp":

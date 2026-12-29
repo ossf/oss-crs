@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 import os
 import logging
+import signal
 import tarfile
 import tempfile
 import time
@@ -138,12 +139,19 @@ class SubmitHelper:
                 SubmitData(file_path=file_path, content_hash=content_hash)
             )
 
-    def __flush(self, batch_time: float, batch_size: int) -> bool:
+    def __flush(self, batch_time: float, batch_size: int, force: bool = False) -> bool:
         cur_queue: list[SubmitData] = []
         with self.queue_lock:
-            should_flush = len(self.queue) >= batch_size or (
-                len(self.queue) > 0
-                and (time.time() - self._last_flush_time) >= batch_time
+            should_flush = (
+                bool(self.queue)
+                if force
+                else (
+                    len(self.queue) >= batch_size
+                    or (
+                        len(self.queue) > 0
+                        and (time.time() - self._last_flush_time) >= batch_time
+                    )
+                )
             )
             if not should_flush:
                 return False
@@ -170,13 +178,20 @@ class SubmitHelper:
         if dst is not None and not dst.exists():
             rsync_copy(file_path, dst)
 
-    def register_dir(self, dir_path: Path, batch_time: int, batch_size: int) -> None:
+    def register_dir(
+        self,
+        dir_path: Path,
+        batch_time: int,
+        batch_size: int,
+        on_ready: Callable[[], None] | None = None,
+    ) -> None:
         """Watch a directory for new files and submit them in batches.
 
         Args:
             dir_path: Directory to watch for new files
             batch_time: Maximum time in seconds to wait before flushing the batch
             batch_size: Maximum number of files to accumulate before flushing
+            on_ready: Optional callback invoked once watching and SIGTERM handling are active
         """
         if self.registered_dir is not None:
             raise RuntimeError("Directory already registered")
@@ -198,11 +213,32 @@ class SubmitHelper:
         )
         observer.start()
 
+        stop_event = threading.Event()
+        prev_sigterm = None
+        is_main = threading.current_thread() is threading.main_thread()
+        if is_main:
+
+            def _handle_sigterm(_signum, _frame):
+                stop_event.set()
+
+            prev_sigterm = signal.signal(signal.SIGTERM, _handle_sigterm)
+
+        if on_ready is not None:
+            on_ready()
+
         try:
-            while True:
-                time.sleep(batch_time)
+            while not stop_event.wait(batch_time):
                 self.__flush(batch_time, batch_size)
         finally:
+            if is_main and prev_sigterm is not None:
+                signal.signal(signal.SIGTERM, prev_sigterm)
             observer.stop()
             observer.join()
-            self.__flush(batch_time, batch_size)
+            # Catch files written just before SIGTERM that inotify had not dispatched yet.
+            try:
+                for file_path in dir_path.iterdir():
+                    if is_data_file(file_path):
+                        self.__enqueue_file(file_path)
+            except OSError:
+                pass
+            self.__flush(batch_time, batch_size, force=True)
