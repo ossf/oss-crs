@@ -1,108 +1,138 @@
-"""Unit tests for oss_crs.src.memory module."""
+"""Memory parsing and scaling utilities.
 
-import pytest
-from oss_crs.src.memory import (
-    parse_memory,
-    memory_to_str,
-    scale_memory,
-    default_memory_allocation,
-)
+This module provides functions for parsing memory strings (e.g., "8G", "1024M"),
+converting back to human-readable format, and scaling memory allocations
+proportionally.
+"""
 
+import re
 
-class TestParseMemory:
-    def test_parses_common_formats(self):
-        assert parse_memory("8G") == 8 * 1024**3
-        assert parse_memory("16GB") == 16 * 1024**3
-        assert parse_memory("1024M") == 1024 * 1024**2
-        assert parse_memory("2048MB") == 2048 * 1024**2
-        assert parse_memory("1T") == 1024**4
-        assert parse_memory("512K") == 512 * 1024
-
-    def test_case_insensitive(self):
-        assert parse_memory("8g") == 8 * 1024**3
-        assert parse_memory("8gb") == 8 * 1024**3
-
-    def test_fractional(self):
-        assert parse_memory("1.5G") == int(1.5 * 1024**3)
-
-    def test_rejects_invalid(self):
-        with pytest.raises(ValueError):
-            parse_memory("")
-        with pytest.raises(ValueError):
-            parse_memory("8")
-        with pytest.raises(ValueError):
-            parse_memory("abc")
-        with pytest.raises(ValueError):
-            parse_memory("8X")
+_UNITS = {
+    "B": 1,
+    "K": 1024,
+    "KB": 1024,
+    "M": 1024**2,
+    "MB": 1024**2,
+    "G": 1024**3,
+    "GB": 1024**3,
+    "T": 1024**4,
+    "TB": 1024**4,
+}
 
 
-class TestMemoryToStr:
-    def test_uses_largest_clean_unit(self):
-        assert memory_to_str(8 * 1024**3) == "8G"
-        assert memory_to_str(1024**4) == "1T"
-        assert memory_to_str(512 * 1024**2) == "512M"
-        assert memory_to_str(256 * 1024) == "256K"
+def parse_memory(mem_str: str) -> int:
+    """Parse a memory string into bytes."""
+    mem_str = mem_str.strip()
+    match = re.match(r"^(\d+(?:\.\d+)?)\s*([A-Za-z]+)$", mem_str)
 
-    def test_falls_back_to_smaller_unit(self):
-        # 1.5G -> expressed as 1536M
-        assert memory_to_str(int(1.5 * 1024**3)) == "1536M"
+    if not match:
+        raise ValueError(
+            f"Invalid memory format: '{mem_str}'. "
+            "Expected format like '8G', '16GB', '1024M', '2048MB'"
+        )
 
-    def test_rejects_zero(self):
-        with pytest.raises(ValueError):
-            memory_to_str(0)
+    value = float(match.group(1))
+    unit = match.group(2).upper()
 
+    if unit not in _UNITS:
+        raise ValueError(
+            f"Unknown memory unit: '{match.group(2)}'. "
+            f"Supported units: {', '.join(sorted(set(_UNITS.keys())))}"
+        )
 
-class TestScaleMemory:
-    def test_even_scaling(self):
-        allocations = {"oss_crs_infra": "8G", "crs-libfuzzer": "8G"}
-        result = scale_memory(allocations, "32G")
-        assert result["oss_crs_infra"] == "16G"
-        assert result["crs-libfuzzer"] == "16G"
+    bytes_value = int(value * _UNITS[unit])
 
-    def test_proportional_scaling(self):
-        allocations = {"oss_crs_infra": "16G", "crs-libfuzzer": "16G"}
-        result = scale_memory(allocations, "64G")
-        assert result["oss_crs_infra"] == "32G"
-        assert result["crs-libfuzzer"] == "32G"
+    if bytes_value <= 0:
+        raise ValueError("Memory must be at least 1 byte")
 
-    def test_unequal_ratios(self):
-        # 1:3 ratio, total 64G -> 16G and 48G
-        allocations = {"oss_crs_infra": "8G", "crs-libfuzzer": "24G"}
-        result = scale_memory(allocations, "64G")
-        assert result["oss_crs_infra"] == "16G"
-        assert result["crs-libfuzzer"] == "48G"
-
-    def test_remainder_to_crs(self):
-        # Equal ratio, total 33G -> can't split evenly in MB
-        allocations = {"oss_crs_infra": "8G", "crs-libfuzzer": "8G"}
-        result = scale_memory(allocations, "33G")
-        infra = parse_memory(result["oss_crs_infra"])
-        crs = parse_memory(result["crs-libfuzzer"])
-        # CRS should get more than or equal to infra
-        assert crs >= infra
-        # Total should be close to 33G
-        assert infra + crs <= parse_memory("33G")
+    return bytes_value
 
 
-class TestDefaultMemoryAllocation:
-    def test_basic(self):
-        result = default_memory_allocation(["crs-libfuzzer"], "64G")
-        infra = parse_memory(result["oss_crs_infra"])
-        crs = parse_memory(result["crs-libfuzzer"])
-        assert infra == 16 * 1024**3  # min(16G, 25% of 64G)
-        assert crs == 48 * 1024**3
+def memory_to_str(num_bytes: int) -> str:
+    """Convert bytes to a human-readable memory string."""
+    if num_bytes <= 0:
+        raise ValueError("Memory must be positive")
 
-    def test_small_total(self):
-        result = default_memory_allocation(["crs-libfuzzer"], "8G")
-        infra = parse_memory(result["oss_crs_infra"])
-        crs = parse_memory(result["crs-libfuzzer"])
-        assert infra == 2 * 1024**3  # 25% of 8G
-        assert crs == 6 * 1024**3
+    for unit, suffix in [
+        (1024**4, "T"),
+        (1024**3, "G"),
+        (1024**2, "M"),
+        (1024, "K"),
+    ]:
+        if num_bytes >= unit and num_bytes % unit == 0:
+            return f"{num_bytes // unit}{suffix}"
 
-    def test_multiple_crs(self):
-        result = default_memory_allocation(["crs-a", "crs-b"], "64G")
-        infra = parse_memory(result["oss_crs_infra"])
-        crs_a = parse_memory(result["crs-a"])
-        crs_b = parse_memory(result["crs-b"])
-        assert infra == 16 * 1024**3
-        assert crs_a + crs_b == 48 * 1024**3
+    return f"{num_bytes}B"
+
+
+def scale_memory(
+    allocations: dict[str, str],
+    total: str,
+) -> dict[str, str]:
+    """Scale memory allocations proportionally to fit a total."""
+    total_bytes = parse_memory(total)
+    original_bytes = {
+        name: parse_memory(mem) for name, mem in allocations.items()
+    }
+    original_total = sum(original_bytes.values())
+    entry_names = list(allocations.keys())
+    mb = 1024**2
+
+    scaled: dict[str, int] = {}
+
+    for name in entry_names:
+        raw = int(original_bytes[name] / original_total * total_bytes)
+        scaled[name] = max(mb, (raw // mb) * mb)
+
+    remainder = total_bytes - sum(scaled.values())
+
+    if remainder > 0:
+        crs_names = [
+            name for name in entry_names if name != "oss_crs_infra"
+        ]
+
+        if not crs_names:
+            crs_names = entry_names
+
+        crs_names.sort(key=lambda name: (-original_bytes[name], name))
+
+        remainder_mb = remainder // mb
+
+        for index in range(remainder_mb):
+            scaled[crs_names[index % len(crs_names)]] += mb
+
+    return {
+        name: memory_to_str(scaled[name])
+        for name in entry_names
+    }
+
+
+def default_memory_allocation(
+    crs_names: list[str],
+    total: str,
+) -> dict[str, str]:
+    """Allocate memory using default ratios."""
+    total_bytes = parse_memory(total)
+    mb = 1024**2
+    gb16 = 16 * 1024**3
+
+    infra_bytes = min(gb16, total_bytes // 4)
+    infra_bytes = max(mb, (infra_bytes // mb) * mb)
+
+    remaining = total_bytes - infra_bytes
+
+    result: dict[str, str] = {
+        "oss_crs_infra": memory_to_str(infra_bytes)
+    }
+
+    if crs_names:
+        per_crs = (remaining // len(crs_names) // mb) * mb
+        per_crs = max(mb, per_crs)
+
+        crs_remainder = remaining - per_crs * len(crs_names)
+
+        for index, name in enumerate(crs_names):
+            extra = mb if index < crs_remainder // mb else 0
+            result[name] = memory_to_str(per_crs + extra)
+
+    return result

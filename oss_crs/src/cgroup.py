@@ -60,8 +60,10 @@ def check_docker_cgroup_driver() -> tuple[bool, str]:
         )
         driver = result.stdout.strip()
         return driver == "cgroupfs", driver
-    except subprocess.CalledProcessError:
-        return False, "unknown"
+    except subprocess.CalledProcessError as exc:
+        stderr = exc.stderr.strip() if exc.stderr else ""
+        detail = f"unreachable: {stderr}" if stderr else "unreachable"
+        return False, detail
     except subprocess.TimeoutExpired:
         return False, "timeout"
     except FileNotFoundError:
@@ -536,3 +538,4 @@ def create_run_cgroups(
         cgroup_parents[crs.name] = cgroup_path_for_docker(crs_cgroup_path)
 
     return worker_path, cgroup_parents
+
