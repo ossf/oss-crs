@@ -87,6 +87,8 @@ updates:
     directory: "/oss-crs-infra/mcp/ast-grep"
     schedule:
       interval: "weekly"
+    cooldown:
+      default-days: 7
     groups:
       all:
         patterns: ["*"]
