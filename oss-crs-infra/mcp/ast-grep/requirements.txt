@@ -1,0 +1,4 @@
+ast-grep-cli>=0.40.0
+fastapi>=0.162.6
+pyyaml>=6.0.3
+uvicorn>=0.54.0
