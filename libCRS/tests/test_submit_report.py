@@ -384,3 +384,70 @@ def test_stop_submit_dirs_in_pid_namespace(tmp_path):
 
     expected = hashlib.md5(b"pidns-pov").hexdigest()
     assert (submit_dir / "povs" / expected).read_bytes() == b"pidns-pov"
+
+
+def test_stop_submit_dirs_stall_timeout_resets_on_progress(tmp_path, monkeypatch):
+    import os
+    import threading
+    import time
+    import libCRS.cli.main as cli_main
+
+    if not hasattr(os, "getuid"):
+        pytest.skip("requires POSIX getuid")
+
+    pid_dir = tmp_path / "pids"
+    pid_dir.mkdir()
+    submit_dir = tmp_path / "submit"
+    povs_dir = submit_dir / "povs"
+    povs_dir.mkdir(parents=True)
+    monkeypatch.setenv("OSS_CRS_SUBMIT_DIR", str(submit_dir))
+    monkeypatch.setattr(cli_main, "_submit_pids_dir", lambda: pid_dir)
+    monkeypatch.setattr(cli_main, "_is_submit_daemon_alive", lambda _pid: True)
+    monkeypatch.setattr(cli_main, "_is_register_submit_proc", lambda _pid: True)
+    monkeypatch.setattr(cli_main.os, "kill", lambda _pid, _sig: None)
+
+    pid_file = pid_dir / "123456.pid"
+    pid_file.write_text("123456")
+
+    def simulate_copies():
+        # Copy beyond the 0.3s stall timeout while keeping progress moving.
+        for i in range(6):
+            time.sleep(0.08)
+            (povs_dir / f"item-{i}").write_bytes(b"x")
+        pid_file.unlink(missing_ok=True)
+
+    worker = threading.Thread(target=simulate_copies, daemon=True)
+    worker.start()
+    try:
+        assert cli_main.stop_submit_dirs(timeout=0.3) == 0
+    finally:
+        worker.join(timeout=2.0)
+
+    # Without progress, a wedged daemon times out and returns 1.
+    pid_file.write_text("123456")
+    assert cli_main.stop_submit_dirs(timeout=0.2) == 1
+    pid_file.unlink(missing_ok=True)
+
+
+def test_stop_submit_dirs_cli_accepts_timeout_flag(tmp_path, monkeypatch):
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    env = os.environ.copy()
+    env["OSS_CRS_SUBMIT_DIR"] = str(tmp_path / "empty-submit")
+    libcrs_root = str(Path(__file__).resolve().parents[1])
+    env["PYTHONPATH"] = (
+        f"{libcrs_root}{os.pathsep}{env['PYTHONPATH']}"
+        if env.get("PYTHONPATH")
+        else libcrs_root
+    )
+    res = subprocess.run(
+        [sys.executable, "-m", "libCRS.cli.main", "stop-submit-dirs", "--timeout", "0"],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert res.returncode == 0

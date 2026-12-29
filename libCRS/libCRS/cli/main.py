@@ -152,6 +152,18 @@ def register_submit_dir(crs_utils, args):
         )
 
 
+def _submit_dir_progress() -> tuple[tuple[str, int], ...]:
+    submit_dir = os.environ.get("OSS_CRS_SUBMIT_DIR", "")
+    if not submit_dir:
+        return ()
+    root = Path(submit_dir)
+    try:
+        dirs = [root, *(p for p in root.iterdir() if p.is_dir())]
+        return tuple(sorted((str(p), p.stat().st_mtime_ns) for p in dirs))
+    except OSError:
+        return ()
+
+
 def stop_submit_dirs(timeout: float = 30.0) -> int:
     pid_dir = _submit_pids_dir()
     if not pid_dir.exists():
@@ -178,8 +190,9 @@ def stop_submit_dirs(timeout: float = 30.0) -> int:
             continue
         pending.append((pid, pid_file))
 
-    deadline = time.monotonic() + timeout
-    while pending and time.monotonic() < deadline:
+    last_progress = _submit_dir_progress()
+    deadline = None if timeout <= 0 else time.monotonic() + timeout
+    while pending and (deadline is None or time.monotonic() < deadline):
         still_pending: list[tuple[int, Path]] = []
         for pid, pid_file in pending:
             if not pid_file.exists():
@@ -190,6 +203,11 @@ def stop_submit_dirs(timeout: float = 30.0) -> int:
             still_pending.append((pid, pid_file))
         pending = still_pending
         if pending:
+            progress = _submit_dir_progress()
+            if progress != last_progress:
+                last_progress = progress
+                if timeout > 0:
+                    deadline = time.monotonic() + timeout
             time.sleep(0.05)
 
     if pending:
@@ -478,8 +496,15 @@ def main():
         "stop-submit-dirs",
         help="Stop active register-submit-dir daemons after flushing pending files",
     )
+    stop_submit_dirs_parser.add_argument(
+        "--timeout",
+        type=float,
+        default=30.0,
+        help="Stall timeout in seconds with no copy progress "
+        "(0 disables timeout; default: 30)",
+    )
     stop_submit_dirs_parser.set_defaults(
-        func=lambda _args: sys.exit(stop_submit_dirs())
+        func=lambda args: sys.exit(stop_submit_dirs(timeout=args.timeout))
     )
 
     # register-shared-dir command (share a directory between containers in a CRS)
