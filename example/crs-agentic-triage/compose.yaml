@@ -1,0 +1,31 @@
+##############################################################################
+#                        CRS Compose Configuration                           #
+#        Example: crs-libfuzzer (bug-finding) + crs-agentic-triage           #
+##############################################################################
+
+# --- General Settings -------------------------------------------------------
+run_env: local
+docker_registry: local
+
+# --- Infrastructure ---------------------------------------------------------
+oss_crs_infra:
+  cpuset: "0-3"
+  memory: "16G"
+
+# --- Bug-Finding CRS (crs-libfuzzer) ----------------------------------------
+crs-libfuzzer:
+  cpuset: "4-7"
+  memory: "16G"
+
+# --- Agentic Triage CRS (crs-agentic-triage) --------------------------------
+crs-agentic-triage:
+  cpuset: "8-10"
+  memory: "8G"
+  llm_budget: 20
+
+# --- LLM Configuration ------------------------------------------------------
+llm_config:
+  litellm:
+    mode: internal
+    internal:
+      config_path: ./example/crs-agentic-triage/litellm-config.yaml

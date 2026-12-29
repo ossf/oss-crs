@@ -52,6 +52,7 @@ The `source` field in compose is only needed to **override** the registry (e.g.,
 | **crs-atlantis-triage** | bug-finding-triage | A triage CRS that validates and deduplicates bug-finding results from other CRS. |
 | **crs-clusterfuzz-triage** | bug-finding-triage | A ClusterFuzz-based triage CRS that validates bug-finding results. |
 | **crs-roboduck-triage** | bug-finding-triage | An LLM-powered triage CRS that validates and classifies bug-finding results. |
+| **crs-agentic-triage** | bug-finding-triage | A hybrid deterministic + agentic triage CRS that replays PoVs via `runner-sidecar`, inspects target and harness source via read-only tools for semantic root-cause deduplication and exploitability grading, and emits verified PoVs alongside `TRIAGE.json`/`TRIAGE.md` reports. |
 | **crs-atlantis-ensemble** | seed-filter | A seed-filter CRS that prioritizes and filters seeds/inputs for downstream CRS. |
 | **scrutineer** | auditing | An LLM-powered auditing CRS that runs Scrutineer's triage and audit pipeline over the target source and submits findings as SARIF bug candidates. Source-only; no harness needed. |
 
