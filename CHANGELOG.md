@@ -17,6 +17,7 @@ stricter subset of Keep a Changelog).
 - Added per-CRS token tracking (`prompt_tokens`/`completion_tokens`) alongside dollar spend.
 - Added support for MCP servers via the LiteLLM gateway which are accessible via libCRS mcp.
 - Command output shown in error, timeout and interrupt panels is now cut to its last 100 lines so a noisy CRS no longer floods the terminal. For `oss-crs run`, the notice about omitted lines also prints the run's logs directory where the full output is saved.
+- `libCRS submit-build-output --rebuild-id`: help text and docs no longer claim the flag is required in the run phase and forbidden in build-target. It is accepted and ignored; output always goes to `OSS_CRS_BUILD_OUT_DIR`, which a rebuild container mounts at its own rebuild output directory. `download-build-output --rebuild-id` is now documented.
 
 ### Added
 - `<work-dir>/index/` run index — `oss-crs run` links each run directory as `index/by-target/<target>/<YYYYMMDD-HHMMSS>_<run-id>` and `index/by-crs/<crs>/<...>` (relative symlinks), writes `run-info.json` (compose file/hash, CRS names, target, harness, sanitizer, build-id, start time) into the run directory at run start, and prints the run directory and index link in the end-of-run summary. `oss-crs clean --artifacts` prunes index links whose run directory it removes; `oss-crs artifacts` reports the `run_info` path.

@@ -226,7 +226,11 @@ def main():
         "--rebuild-id",
         type=int,
         default=None,
-        help="Rebuild ID (required during run phase, forbidden during build-target phase)",
+        help=(
+            "Accepted for compatibility and ignored: output is always written to "
+            "OSS_CRS_BUILD_OUT_DIR, which a rebuild container mounts at its own "
+            "rebuild output directory"
+        ),
     )
     submit_build_parser.set_defaults(
         func=lambda args: crs_utils.submit_build_output(
