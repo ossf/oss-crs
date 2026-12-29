@@ -74,6 +74,13 @@ def memory_to_str(num_bytes: int) -> str:
     return f"{num_bytes}B"
 
 
+def _memory_budget(total: str, entries: int) -> int:
+    total_bytes = parse_memory(total)
+    if total_bytes < entries * 1024**2:
+        raise ValueError(f"Memory budget must be at least {entries}M for {entries} entries")
+    return total_bytes
+
+
 def scale_memory(
     allocations: dict[str, str],
     total: str,
@@ -90,7 +97,7 @@ def scale_memory(
     Returns:
         Mapping of entry name -> scaled memory string.
     """
-    total_bytes = parse_memory(total)
+    total_bytes = _memory_budget(total, len(allocations))
     original_bytes = {name: parse_memory(mem) for name, mem in allocations.items()}
     original_total = sum(original_bytes.values())
     entry_names = list(allocations.keys())
@@ -104,7 +111,16 @@ def scale_memory(
 
     # Distribute remainder to CRS entries, largest-first
     remainder = total_bytes - sum(scaled.values())
-    if remainder > 0:
+    if remainder < 0:
+        # Rounding tiny shares up to 1 MiB can put us over budget.
+        for name in sorted(entry_names, key=lambda n: (-scaled[n], n)):
+            excess_mb = -(remainder // mb)
+            reduction = min(scaled[name] - mb, excess_mb * mb)
+            scaled[name] -= reduction
+            remainder += reduction
+            if remainder >= 0:
+                break
+    elif remainder > 0:
         crs_names = [n for n in entry_names if n != "oss_crs_infra"]
         if not crs_names:
             crs_names = entry_names
@@ -133,12 +149,13 @@ def default_memory_allocation(
     Returns:
         Mapping of entry name -> memory string (includes "oss_crs_infra").
     """
-    total_bytes = parse_memory(total)
+    total_bytes = _memory_budget(total, len(crs_names) + 1)
     mb = 1024**2
     gb16 = 16 * 1024**3
 
     infra_bytes = min(gb16, total_bytes // 4)
-    infra_bytes = max(mb, (infra_bytes // mb) * mb)  # At least 1 MB, MB-aligned
+    infra_bytes = max(mb, (infra_bytes // mb) * mb)
+    infra_bytes = min(infra_bytes, (total_bytes // mb - len(crs_names)) * mb)
 
     remaining = total_bytes - infra_bytes
 
