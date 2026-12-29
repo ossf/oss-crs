@@ -105,7 +105,9 @@ def test_submit_helper_force_flush_ignores_batch_time(tmp_path):
     assert list(submit_dir.iterdir()) == []
 
     # Forced shutdown flush submits pending items immediately.
-    assert helper._SubmitHelper__flush(batch_time=60, batch_size=100, force=True) is True
+    assert (
+        helper._SubmitHelper__flush(batch_time=60, batch_size=100, force=True) is True
+    )
     expected = hashlib.md5(b"boom").hexdigest()
     assert (submit_dir / expected).read_bytes() == b"boom"
 
@@ -167,3 +169,218 @@ def test_register_dir_completes_inflight_flush_on_sigterm(tmp_path, monkeypatch)
     for payload in (b"first-item", b"second-item"):
         expected = hashlib.md5(payload).hexdigest()
         assert (submit_dir / expected).read_bytes() == payload
+
+
+def test_register_dir_scans_undispatched_file_on_sigterm(tmp_path, monkeypatch):
+    import hashlib
+    import os
+    import signal
+    import libCRS.submit as submit_mod
+    from libCRS.submit import SubmitHelper
+
+    watch_dir = tmp_path / "watch"
+    watch_dir.mkdir()
+    submit_dir = tmp_path / "submit"
+    submit_dir.mkdir()
+
+    # Simulate an inotify event that has not been dispatched yet before SIGTERM.
+    monkeypatch.setattr(
+        submit_mod.NewFileHandler, "on_created", lambda *_a, **_kw: None
+    )
+    monkeypatch.setattr(
+        submit_mod.NewFileHandler, "on_modified", lambda *_a, **_kw: None
+    )
+    monkeypatch.setattr(submit_mod.NewFileHandler, "on_moved", lambda *_a, **_kw: None)
+
+    def write_and_stop():
+        (watch_dir / "late-pov").write_bytes(b"late-payload")
+        os.kill(os.getpid(), signal.SIGTERM)
+
+    helper = SubmitHelper(submit_dir)
+    helper.register_dir(
+        watch_dir, batch_time=60, batch_size=100, on_ready=write_and_stop
+    )
+
+    expected = hashlib.md5(b"late-payload").hexdigest()
+    assert (submit_dir / expected).read_bytes() == b"late-payload"
+
+
+def test_stop_submit_dirs_cli_flushes_before_batch_time(tmp_path):
+    import hashlib
+    import os
+    import shutil
+    import subprocess
+    import sys
+    import time
+
+    if not hasattr(os, "fork") or shutil.which("rsync") is None:
+        pytest.skip("requires POSIX fork and rsync")
+
+    watch_dir = tmp_path / "povs"
+    watch_dir.mkdir()
+    submit_dir = tmp_path / "submit"
+    submit_dir.mkdir()
+
+    from pathlib import Path
+
+    env = os.environ.copy()
+    env["OSS_CRS_RUN_ENV_TYPE"] = "local"
+    env["OSS_CRS_SUBMIT_DIR"] = str(submit_dir)
+    libcrs_root = str(Path(__file__).resolve().parents[1])
+    env["PYTHONPATH"] = (
+        f"{libcrs_root}{os.pathsep}{env['PYTHONPATH']}"
+        if env.get("PYTHONPATH")
+        else libcrs_root
+    )
+
+    start = time.monotonic()
+    reg = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "libCRS.cli.main",
+            "register-submit-dir",
+            "pov",
+            str(watch_dir),
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=10,
+    )
+    try:
+        assert "Started daemon with PID:" in reg.stdout
+        (watch_dir / "crash-fast").write_bytes(b"fast-exit-pov")
+        stop = subprocess.run(
+            [sys.executable, "-m", "libCRS.cli.main", "stop-submit-dirs"],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=10,
+        )
+        assert stop.returncode == 0
+        assert time.monotonic() - start < 8.0
+    finally:
+        subprocess.run(
+            [sys.executable, "-m", "libCRS.cli.main", "stop-submit-dirs"],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+
+    expected = hashlib.md5(b"fast-exit-pov").hexdigest()
+    assert (submit_dir / "povs" / expected).read_bytes() == b"fast-exit-pov"
+
+    # Idempotent second call succeeds with no active daemons.
+    stop_again = subprocess.run(
+        [sys.executable, "-m", "libCRS.cli.main", "stop-submit-dirs"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=10,
+    )
+    assert stop_again.returncode == 0
+
+
+def test_stop_submit_dirs_cleans_stale_and_unrelated_pid_files(tmp_path, monkeypatch):
+    import os
+    import libCRS.cli.main as cli_main
+
+    if not hasattr(os, "getuid"):
+        pytest.skip("requires POSIX getuid")
+
+    pid_dir = tmp_path / "pids"
+    pid_dir.mkdir()
+    monkeypatch.setattr(cli_main, "_submit_pids_dir", lambda: pid_dir)
+
+    # Missing directory case is also a clean no-op.
+    assert cli_main.stop_submit_dirs(timeout=1.0) == 0
+
+    (pid_dir / "bad.pid").write_text("not-a-pid")
+    (pid_dir / "dead.pid").write_text("9999999")
+    # Current test process does not contain register-submit-dir in cmdline.
+    (pid_dir / "self.pid").write_text(str(os.getpid()))
+
+    assert cli_main.stop_submit_dirs(timeout=1.0) == 0
+    assert list(pid_dir.iterdir()) == []
+
+
+def test_stop_submit_dirs_in_pid_namespace(tmp_path):
+    import hashlib
+    import os
+    import shutil
+    import subprocess
+    import sys
+
+    if (
+        not hasattr(os, "fork")
+        or shutil.which("rsync") is None
+        or shutil.which("unshare") is None
+    ):
+        pytest.skip("requires POSIX fork, rsync, and unshare")
+
+    watch_dir = tmp_path / "povs"
+    watch_dir.mkdir()
+    submit_dir = tmp_path / "submit"
+    submit_dir.mkdir()
+
+    from pathlib import Path
+
+    env = os.environ.copy()
+    env["OSS_CRS_RUN_ENV_TYPE"] = "local"
+    env["OSS_CRS_SUBMIT_DIR"] = str(submit_dir)
+    libcrs_root = str(Path(__file__).resolve().parents[1])
+    env["PYTHONPATH"] = (
+        f"{libcrs_root}{os.pathsep}{env['PYTHONPATH']}"
+        if env.get("PYTHONPATH")
+        else libcrs_root
+    )
+
+    script = (
+        f"{sys.executable} -m libCRS.cli.main register-submit-dir pov '{watch_dir}' && "
+        f"printf 'pidns-pov' > '{watch_dir}/crash-pidns' && "
+        f"{sys.executable} -m libCRS.cli.main stop-submit-dirs"
+    )
+    probe = subprocess.run(
+        [
+            "unshare",
+            "--user",
+            "--map-root-user",
+            "--pid",
+            "--fork",
+            "--mount-proc",
+            "sh",
+            "-c",
+            "true",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    if probe.returncode != 0:
+        pytest.skip(f"unshare PID namespace unavailable: {probe.stderr.strip()}")
+
+    subprocess.run(
+        [
+            "unshare",
+            "--user",
+            "--map-root-user",
+            "--pid",
+            "--fork",
+            "--mount-proc",
+            "sh",
+            "-c",
+            script,
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=15,
+    )
+
+    expected = hashlib.md5(b"pidns-pov").hexdigest()
+    assert (submit_dir / "povs" / expected).read_bytes() == b"pidns-pov"

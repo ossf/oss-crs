@@ -69,7 +69,9 @@ class LocalCRSUtils(CRSUtils):
             skip_file_path = dst.parent / f".{dst.name}.skip"
             self.submit_build_output(tmp_file.name, skip_file_path)
 
-    def register_submit_dir(self, data_type: DataType, path: Path) -> None:
+    def register_submit_dir(
+        self, data_type: DataType, path: Path, on_ready=None
+    ) -> None:
         if data_type == DataType.REPORT:
             raise ValueError(
                 "register-submit-dir is not supported for reports; submit each "
@@ -77,7 +79,7 @@ class LocalCRSUtils(CRSUtils):
             )
         path.mkdir(parents=True, exist_ok=True)
         helper = self.__init_submit_helper(data_type)
-        helper.register_dir(path, batch_time=10, batch_size=100)
+        helper.register_dir(path, batch_time=10, batch_size=100, on_ready=on_ready)
 
     def register_shared_dir(self, local_path: Path, shared_path: str) -> None:
         if local_path.exists():

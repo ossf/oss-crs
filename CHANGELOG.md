@@ -17,7 +17,7 @@ stricter subset of Keep a Changelog).
 - Added per-CRS token tracking (`prompt_tokens`/`completion_tokens`) alongside dollar spend.
 - Added support for MCP servers via the LiteLLM gateway which are accessible via libCRS mcp.
 - Command output shown in error, timeout and interrupt panels is now cut to its last 100 lines so a noisy CRS no longer floods the terminal. For `oss-crs run`, the notice about omitted lines also prints the run's logs directory where the full output is saved.
-- `libCRS register-submit-dir` now catches `SIGTERM` and forces a final flush of queued files before exiting, preventing artifacts created within the `10s` batch interval from being dropped when a CRS exits early.
+- `libCRS register-submit-dir` now catches `SIGTERM`, scans for undispatched files, and forces a final flush of queued files before exiting, preventing artifacts created within the `10s` batch interval from being dropped when a CRS exits early. Added `libCRS stop-submit-dirs` to signal active submit-dir daemons and wait for their final flush before container exit.
 
 ### Added
 - `<work-dir>/index/` run index — `oss-crs run` links each run directory as `index/by-target/<target>/<YYYYMMDD-HHMMSS>_<run-id>` and `index/by-crs/<crs>/<...>` (relative symlinks), writes `run-info.json` (compose file/hash, CRS names, target, harness, sanitizer, build-id, start time) into the run directory at run start, and prints the run directory and index link in the end-of-run summary. `oss-crs clean --artifacts` prunes index links whose run directory it removes; `oss-crs artifacts` reports the `run_info` path.
