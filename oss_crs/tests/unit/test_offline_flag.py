@@ -17,8 +17,12 @@ A separate group of tests covers the ``offline`` behavior in
 ``CRSCompose.__prepare_local_running_env``: when offline, the
 "Build docker images" task must be skipped (relying on pre-existing local
 images) while all other preparation tasks are still scheduled.
+
+The last group covers a checkout whose ``origin`` no longer matches the
+entry's ``source.url``, using two real local repositories.
 """
 
+import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -229,3 +233,94 @@ def test_offline_skips_docker_build(tmp_path):
     """With offline, the docker image build task is skipped."""
     _, progress = _prepare_local_running_env(offline=True, tmp_path=tmp_path)
     assert _BUILD_TASK not in progress.task_names
+
+
+# ---------------------------------------------------------------------------
+# init_crs_repo when source.url changes for an existing checkout
+# ---------------------------------------------------------------------------
+
+
+def _git(*args: str, cwd: Path) -> str:
+    result = subprocess.run(
+        ["git", *args], cwd=cwd, check=True, capture_output=True, text=True
+    )
+    return result.stdout.strip()
+
+
+def _make_repo(path: Path, marker: str) -> Path:
+    path.mkdir(parents=True)
+    _git("init", "-q", "-b", "main", cwd=path)
+    (path / "marker.txt").write_text(marker)
+    _git("add", "marker.txt", cwd=path)
+    _git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", marker, cwd=path)
+    return path
+
+
+@pytest.fixture
+def repos(tmp_path):
+    """Repositories A and B, and a checkout of A at crs_src/test-crs."""
+    repo_a = _make_repo(tmp_path / "repo-a", "A")
+    repo_b = _make_repo(tmp_path / "repo-b", "B")
+    dest = tmp_path / "crs_src" / "test-crs"
+    dest.parent.mkdir()
+    _git("clone", "-q", "--branch", "main", str(repo_a), str(dest), cwd=tmp_path)
+    return repo_a, repo_b, dest
+
+
+def test_changed_url_builds_from_new_repository(repos):
+    """A changed source.url is fetched from the new repository, not the old one."""
+    repo_a, repo_b, dest = repos
+
+    result = init_crs_repo(
+        name="test-crs", repo_url=str(repo_b), branch="main", dest_path=dest
+    )
+
+    assert result.success is True
+    assert (dest / "marker.txt").read_text() == "B"
+    assert _git("remote", "get-url", "origin", cwd=dest) == str(repo_b)
+
+
+def test_unchanged_url_leaves_origin_alone(repos, scheduled):
+    """When the URL has not changed, only the usual fetch and reset run."""
+    repo_a, _, dest = repos
+
+    init_crs_repo(name="test-crs", repo_url=str(repo_a), branch="main", dest_path=dest)
+
+    assert scheduled == ["Git Fetch", "Git Reset"]
+
+
+def test_offline_changed_url_fails_with_clear_message(repos, scheduled):
+    """--offline cannot fetch the new repository, so it fails instead of building the old one."""
+    repo_a, repo_b, dest = repos
+
+    result = init_crs_repo(
+        name="test-crs",
+        repo_url=str(repo_b),
+        branch="main",
+        dest_path=dest,
+        offline=True,
+    )
+
+    assert result.success is False
+    assert scheduled == []
+    assert result.error is not None
+    assert str(repo_a) in result.error
+    assert str(repo_b) in result.error
+    assert "--offline" in result.error
+
+
+def test_offline_equivalent_url_spelling_still_resets(repos, scheduled):
+    """A trailing slash or a .git suffix is not treated as a different repository."""
+    _, _, dest = repos
+    _git("remote", "set-url", "origin", "https://example.com/org/crs.git", cwd=dest)
+
+    result = init_crs_repo(
+        name="test-crs",
+        repo_url="https://example.com/org/crs/",
+        branch="main",
+        dest_path=dest,
+        offline=True,
+    )
+
+    assert result.success is True
+    assert scheduled == ["Git Reset"]

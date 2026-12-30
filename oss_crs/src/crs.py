@@ -24,6 +24,28 @@ from .workdir import WorkDir
 CRS_YAML_PATH = "oss-crs/crs.yaml"
 
 
+def _normalize_repo_url(url: str) -> str:
+    """Drop a trailing slash and ``.git`` so equivalent spellings of a URL compare equal."""
+    url = url.strip().rstrip("/")
+    return url.removesuffix(".git")
+
+
+def _origin_url(repo_path: Path) -> Optional[str]:
+    """Return the checkout's ``origin`` URL, or None if it cannot be read."""
+    try:
+        result = subprocess.run(
+            ["git", "remote", "get-url", "origin"],
+            cwd=repo_path,
+            capture_output=True,
+            text=True,
+        )
+    except OSError:
+        return None
+    if result.returncode != 0:
+        return None
+    return result.stdout.strip() or None
+
+
 def init_crs_repo(
     name,
     repo_url: str,
@@ -72,14 +94,40 @@ def init_crs_repo(
             ),
         )
 
+        set_url_task = (
+            "Set Remote URL",
+            lambda progress: progress.run_command_with_streaming_output(
+                cmd=["git", "remote", "set-url", "origin", repo_url],
+                cwd=dest_path,
+            ),
+        )
+
+        # The checkout is reused across runs, so it may have been cloned from a
+        # different source.url than the one the compose file now names.
+        origin_url = _origin_url(dest_path) if dest_path.exists() else None
+        url_changed = origin_url is not None and _normalize_repo_url(
+            origin_url
+        ) != _normalize_repo_url(repo_url)
+
         if offline and not dest_path.exists():
             return TaskResult(
                 success=False,
                 error=f"Repository at {dest_path} does not exist and --offline is enabled.",
             )
         elif offline and dest_path.exists():
+            if url_changed:
+                return TaskResult(
+                    success=False,
+                    error=(
+                        f"Repository at {dest_path} was cloned from {origin_url}, "
+                        f"but the compose file now points to {repo_url}. "
+                        "Run once without --offline to fetch from the new URL."
+                    ),
+                )
             tasks.append(reset_task)
         elif not offline and dest_path.exists():
+            if url_changed:
+                tasks.append(set_url_task)
             tasks.append(fetch_task)
             tasks.append(reset_task)
         else:
