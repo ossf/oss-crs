@@ -71,6 +71,31 @@ The environment that was tested looks like the following.
 +-------------+
 ```
 
+### Docker Desktop (Windows and macOS)
+
+On Docker Desktop, containers run inside Docker's own VM. `172.17.0.1` is the
+bridge address inside that VM, not your machine, and the host has no `docker0`
+interface to look it up from. So the `api_base` above cannot reach a model
+server running on your desktop. Use `host.docker.internal`, which Docker
+Desktop resolves inside containers:
+
+```yaml
+model_list:
+- model_name: "claude-opus-4-5-20251101"    # alias model name to the ones CRS uses
+  litellm_params:
+    model: "openai/qwen3:4b"                # Ollama's OpenAI-compatible API
+    api_key: os.environ/VLLM_KEY            # Ollama ignores it, but the variable must be set
+    api_base: http://host.docker.internal:11434/v1
+```
+
+To check reachability before a run (tested with Ollama 0.40 on Windows 11,
+Docker Desktop 29.1 with the WSL2 backend):
+
+```sh
+docker run --rm curlimages/curl -sS http://host.docker.internal:11434/api/tags   # lists models
+docker run --rm curlimages/curl -sS http://172.17.0.1:11434/api/tags             # connection refused
+```
+
 ## Endpoints Behind an Internal CA
 
 If your LLM endpoint presents a certificate that chains to an internal corporate CA,
