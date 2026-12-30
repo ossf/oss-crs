@@ -100,6 +100,8 @@ def scale_memory(
     total_bytes = _memory_budget(total, len(allocations))
     original_bytes = {name: parse_memory(mem) for name, mem in allocations.items()}
     original_total = sum(original_bytes.values())
+    if original_total == 0:
+        raise ValueError("At least one memory allocation must be positive")
     entry_names = list(allocations.keys())
     mb = 1024**2
 

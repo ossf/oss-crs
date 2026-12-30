@@ -53,6 +53,10 @@ class TestMemoryToStr:
 
 
 class TestScaleMemory:
+    def test_rejects_all_zero_allocations(self):
+        with pytest.raises(ValueError):
+            scale_memory({"a": "0M", "b": "0M"}, "4M")
+
     def test_even_scaling(self):
         allocations = {"oss_crs_infra": "8G", "crs-libfuzzer": "8G"}
         result = scale_memory(allocations, "32G")
