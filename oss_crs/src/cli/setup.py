@@ -22,6 +22,7 @@ from ..cgroup import (
     check_oss_crs_directory,
     check_oss_crs_controllers,
     enable_oss_crs_controllers,
+    format_docker_driver_error,
     generate_docker_config_commands,
     generate_cgroup_setup_commands,
     get_user_cgroup_base,
@@ -77,10 +78,9 @@ def check_docker_driver() -> CheckResult:
     """Check if Docker is using cgroupfs driver."""
     is_cgroupfs, driver = check_docker_cgroup_driver()
 
-    if driver == "docker_not_found":
-        return CheckResult(ok=False, detail="Docker not found in PATH")
-    elif driver == "timeout":
-        return CheckResult(ok=False, detail="Docker daemon not responding")
+    err = format_docker_driver_error(driver)
+    if err is not None:
+        return CheckResult(ok=False, detail=err)
     elif is_cgroupfs:
         return CheckResult(ok=True, detail="cgroupfs")
     else:
