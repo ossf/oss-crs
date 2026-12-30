@@ -53,6 +53,10 @@ class TestMemoryToStr:
 
 
 class TestScaleMemory:
+    def test_rejects_all_zero_allocations(self):
+        with pytest.raises(ValueError):
+            scale_memory({"a": "0M", "b": "0M"}, "4M")
+
     def test_even_scaling(self):
         allocations = {"oss_crs_infra": "8G", "crs-libfuzzer": "8G"}
         result = scale_memory(allocations, "32G")
@@ -106,3 +110,29 @@ class TestDefaultMemoryAllocation:
         crs_b = parse_memory(result["crs-b"])
         assert infra == 16 * 1024**3
         assert crs_a + crs_b == 48 * 1024**3
+
+
+def test_scale_memory_rejects_insufficient_total():
+    with pytest.raises(ValueError, match="at least 3M"):
+        scale_memory({"a": "1G", "b": "1G", "c": "1G"}, "2M")
+
+
+def test_scale_memory_respects_minimum_without_exceeding_total():
+    result = scale_memory({"a": "100M", "b": "1M", "c": "1M"}, "3M")
+    assert result == {"a": "1M", "b": "1M", "c": "1M"}
+
+
+def test_default_memory_reserves_space_for_infra():
+    with pytest.raises(ValueError, match="at least 3M"):
+        default_memory_allocation(["a", "b"], "2M")
+    assert default_memory_allocation(["a", "b"], "3M") == {
+        "oss_crs_infra": "1M",
+        "a": "1M",
+        "b": "1M",
+    }
+
+
+def test_default_memory_limits_infra_share_for_tight_budget():
+    names = [f"entry-{i}" for i in range(7)]
+    result = default_memory_allocation(names, "8M")
+    assert result == dict.fromkeys(["oss_crs_infra", *names], "1M")
