@@ -1,0 +1,6 @@
+name: crs-crazy-penguins-patcher
+type:
+  - bug-fixing
+source:
+  url: https://github.com/nargizh7/crs-crazy-penguins-patcher.git
+  ref: main

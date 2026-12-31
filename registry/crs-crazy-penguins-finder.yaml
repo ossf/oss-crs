@@ -1,0 +1,6 @@
+name: crs-crazy-penguins-finder
+type:
+  - bug-finding
+source:
+  url: https://github.com/nargizh7/crs-crazy-penguins-finder.git
+  ref: main
