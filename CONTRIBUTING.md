@@ -38,7 +38,7 @@ The following individuals are the initial Maintainers and TSC voting members of 
 
 ## Reporting Issues
 
-We use the [Github issue tracker](https://github.com/sslab-gatech/oss-crs/issues) for tracking our tasks and bugs.
+We use the [Github issue tracker](https://github.com/ossf/oss-crs/issues) for tracking our tasks and bugs.
 When reporting, please include:
 
 ### Observed and Expected Behavior
