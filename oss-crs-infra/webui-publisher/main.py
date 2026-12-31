@@ -50,6 +50,9 @@ SPEND_REPORT_PATH = Path("/spend/litellm-spend-report.json")
 
 POLL_INTERVAL = 5  # seconds
 COVERAGE_INTERVAL = 30  # seconds
+COVERAGE_RUN_BUDGET = 120  # seconds to replay the corpus, per collection
+COVERAGE_SEED_TIMEOUT = 10  # seconds before libFuzzer gives up on one seed
+COVERAGE_BATCH_SIZE = 1000  # seeds per harness process
 
 # Keep in sync with EXCHANGE_DIR_NAMES in oss_crs/src/constants.py (this
 # service is built as a standalone image and cannot import oss_crs).
@@ -66,6 +69,8 @@ _start_time = time.monotonic()
 _shutdown = threading.Event()
 _coverage_data: dict = {}
 _coverage_lock = threading.Lock()
+# Seeds that crash or hang the coverage harness, so later rounds skip them.
+_failing_seeds: set[str] = set()
 
 # ---------------------------------------------------------------------------
 # Artifact scanning (same logic as old webui sidecar)
@@ -232,6 +237,55 @@ def _collect_corpus() -> list[Path]:
     return files
 
 
+def _replay_corpus(binary: Path, corpus_dir: Path, profile_dir: Path) -> None:
+    """Replay the seeds in ``corpus_dir``, writing one raw profile per process.
+
+    A harness that crashes or exits early loses its profile, so one such seed
+    would hide the coverage of every seed replayed with it. A failing batch is
+    split in half until the seeds that fail are on their own.
+    """
+    names = sorted(
+        entry.name for entry in corpus_dir.iterdir() if entry.name not in _failing_seeds
+    )
+    pending = [
+        names[i : i + COVERAGE_BATCH_SIZE]
+        for i in range(0, len(names), COVERAGE_BATCH_SIZE)
+    ]
+    env = os.environ.copy()
+    env["LLVM_PROFILE_FILE"] = str(profile_dir / "cov.%p.profraw")
+    deadline = time.monotonic() + COVERAGE_RUN_BUDGET
+
+    while pending:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            log.warning("coverage run stopped after %ds", COVERAGE_RUN_BUDGET)
+            return
+        batch = pending.pop()
+        try:
+            result = subprocess.run(
+                [
+                    str(binary),
+                    f"-timeout={COVERAGE_SEED_TIMEOUT}",
+                    f"-artifact_prefix={profile_dir}/",
+                    *(f"./{name}" for name in batch),
+                ],
+                cwd=corpus_dir,
+                env=env,
+                timeout=remaining,
+                capture_output=True,
+            )
+        except subprocess.TimeoutExpired:
+            continue
+        if result.returncode == 0:
+            continue
+        if len(batch) == 1:
+            log.info("skipping seed that fails in the coverage build: %s", batch[0])
+            _failing_seeds.add(batch[0])
+        else:
+            middle = len(batch) // 2
+            pending += [batch[middle:], batch[:middle]]
+
+
 def _run_coverage_once(binary: Path, profdata_tool: str, cov_tool: str) -> dict | None:
     corpus_files = _collect_corpus()
     if not corpus_files:
@@ -254,27 +308,20 @@ def _run_coverage_once(binary: Path, profdata_tool: str, cov_tool: str) -> dict 
         if not any(corpus_dir.iterdir()):
             return None
 
-        profraw = tmpdir_path / "cov.%m.profraw"
         profdata = tmpdir_path / "merged.profdata"
 
-        env = os.environ.copy()
-        env["LLVM_PROFILE_FILE"] = str(profraw)
         try:
-            subprocess.run(
-                [str(binary), str(corpus_dir), "-runs=0"],
-                env=env,
-                timeout=120,
-                capture_output=True,
-            )
-        except (subprocess.TimeoutExpired, OSError) as e:
+            _replay_corpus(binary, corpus_dir, tmpdir_path)
+        except OSError as e:
             log.warning("coverage run failed: %s", e)
             return None
 
-        profraw_files = globmod.glob(str(tmpdir_path / "cov.*.profraw"))
-        if not profraw_files:
-            single = tmpdir_path / "cov.profraw"
-            if single.exists():
-                profraw_files = [str(single)]
+        # A harness that crashed leaves an empty file behind
+        profraw_files = [
+            path
+            for path in globmod.glob(str(tmpdir_path / "cov.*.profraw"))
+            if os.path.getsize(path) > 0
+        ]
         if not profraw_files:
             log.warning("no profraw files produced")
             return None
