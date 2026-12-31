@@ -432,8 +432,10 @@ class LocalCRSUtils(CRSUtils):
                     os.utime(p, (1, 1), follow_symlinks=False)
                 except (OSError, NotImplementedError):
                     pass
+            # -f, because the project's own .gitignore must not hide changes: the
+            # files it matches are part of the build context too.
             git("init", "-q")
-            git("add", "-A")
+            git("add", "-A", "-f")
             git("commit", "-q", "-m", "base", "--allow-empty")
             # 2. Mirror the modified tree over the base (captures add/del/modify).
             subprocess.run(
@@ -447,7 +449,7 @@ class LocalCRSUtils(CRSUtils):
                 ],
                 check=True,
             )
-            git("add", "-A")
+            git("add", "-A", "-f")
             return git("diff", "--cached", "--binary").stdout
 
     def _submit_build(
