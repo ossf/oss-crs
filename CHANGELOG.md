@@ -115,6 +115,7 @@ stricter subset of Keep a Changelog).
 - The builder sidecar now records `apply-patch-build` and `apply-patch-test`
   metrics again, so run `meta.json` reports non-zero `patch_builds` and
   `patch_tests` counts.
+- `libCRS build-project` no longer drops changes to files that match the project's `.gitignore`. Such changes were left out of the patch, so the project was built without them.
 
 ### Security
 - CRS entry names are now validated at config load time before being used in

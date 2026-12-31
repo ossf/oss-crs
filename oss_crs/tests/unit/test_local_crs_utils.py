@@ -731,6 +731,27 @@ class TestDiffAgainstBase:
         assert not (applied / "gone.txt").exists()
         assert (applied / "keep.txt").read_text() == "unchanged\n"
 
+    def test_files_matched_by_gitignore_are_included(self, tmp_path):
+        base = tmp_path / "base"
+        base.mkdir()
+        (base / ".gitignore").write_text("build*\n*.dict\n")
+        (base / "build.sh").write_text("make\n")
+        (base / "gone.dict").write_text("old\n")
+
+        new = tmp_path / "new"
+        new.mkdir()
+        (new / ".gitignore").write_text("build*\n*.dict\n")
+        (new / "build.sh").write_text("make fuzzers\n")  # modify
+        (new / "added.dict").write_text("new\n")  # add; gone.dict is deleted
+
+        diff = LocalCRSUtils._diff_against_base(base, new)
+        applied = tmp_path / "applied"
+        self._git_apply(base, diff, applied)
+
+        assert (applied / "build.sh").read_text() == "make fuzzers\n"
+        assert (applied / "added.dict").read_text() == "new\n"
+        assert not (applied / "gone.dict").exists()
+
     def test_identical_dirs_empty_diff(self, tmp_path):
         base = tmp_path / "base"
         base.mkdir()
