@@ -19,6 +19,7 @@ from pathlib import Path
 import docker
 import docker.errors
 import requests.exceptions
+import urllib3.exceptions
 
 
 def get_image_cmd(client: "docker.DockerClient", image: str) -> list[str]:
@@ -67,19 +68,35 @@ def _incremental_build_enabled() -> bool:
     return os.environ.get("INCREMENTAL_BUILD", "").lower() in ("1", "true")
 
 
-def _stream_and_capture_logs(container, prefix: str) -> tuple[str, str]:
+def _stream_and_capture_logs(
+    container, prefix: str, follow: bool = True
+) -> tuple[str, str]:
     """Stream container logs to sidecar stdout with a prefix, and return captured stdout/stderr.
 
     Streams combined output in real-time so it appears in docker compose logs,
     then captures stdout and stderr separately for the response.
     """
-    for chunk in container.logs(stream=True, follow=True):
+    for chunk in container.logs(stream=True, follow=follow):
         for line in chunk.decode("utf-8", errors="replace").splitlines():
             print(f"[{prefix}] {line}", flush=True)
 
     stdout = container.logs(stdout=True, stderr=False).decode("utf-8", errors="replace")
     stderr = container.logs(stdout=False, stderr=True).decode("utf-8", errors="replace")
     return stdout, stderr
+
+
+def _is_read_timeout(exc: requests.exceptions.RequestException) -> bool:
+    """Whether a Docker API request failed because its timeout ran out.
+
+    Docker sends the response headers of ``/wait`` at once and the body when the
+    container exits. Requests raises ``ConnectionError``, not ``ReadTimeout``,
+    when reading the body times out.
+    """
+    return isinstance(exc, requests.exceptions.ReadTimeout) or (
+        isinstance(exc, requests.exceptions.ConnectionError)
+        and bool(exc.args)
+        and isinstance(exc.args[0], urllib3.exceptions.ReadTimeoutError)
+    )
 
 
 def _get_build_id() -> str:
@@ -269,22 +286,25 @@ def _run_ephemeral(
 
         container.start()
 
+        timed_out = False
+        exit_code = 1
         try:
-            result = container.wait(timeout=timeout)
-        except requests.exceptions.ReadTimeout:
+            exit_code = container.wait(timeout=timeout)["StatusCode"]
+        except requests.exceptions.RequestException as e:
+            if not _is_read_timeout(e):
+                raise
+            timed_out = True
             try:
                 container.kill()
             except Exception:
                 pass
-            return {
-                "exit_code": 1,
-                "stdout": "",
-                "stderr": f"Timed out after {timeout} seconds",
-                "rebuild_id": rebuild_id,
-            }
 
-        exit_code = result["StatusCode"]
-        stdout, stderr = _stream_and_capture_logs(container, log_prefix)
+        # Don't follow after a timeout: the container may still run if kill failed.
+        stdout, stderr = _stream_and_capture_logs(
+            container, log_prefix, follow=not timed_out
+        )
+        if timed_out:
+            stderr += f"\nTimed out after {timeout} seconds\n"
 
         # Persist logs to the shared output dir for postmortem analysis.
         try:
