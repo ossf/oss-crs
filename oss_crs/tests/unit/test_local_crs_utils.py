@@ -686,6 +686,85 @@ class TestResponseDirCompat:
         int(content)  # Must be parseable as int
 
 
+class TestResponseDirReuse:
+    """A response directory only has the results of the last call."""
+
+    @staticmethod
+    def _build_results(mock_requests, exit_code, rebuild_id):
+        mock_requests.post.return_value = _mock_response(
+            json_data={"id": "j1", "status": "queued"}
+        )
+        mock_requests.get.return_value = _mock_response(
+            json_data={
+                "id": "j1",
+                "status": "done",
+                "result": {"exit_code": exit_code, "rebuild_id": rebuild_id},
+            }
+        )
+
+    @patch("libCRS.libCRS.local.http_requests")
+    def test_failed_build_has_no_rebuild_id(self, mock_requests, crs_utils, tmp_path):
+        patch_file = tmp_path / "p.diff"
+        patch_file.write_text("")
+        response_dir = tmp_path / "resp"
+
+        self._build_results(mock_requests, 0, 1)
+        with patch.dict("os.environ", _rebuild_env(tmp_path, 1, stdout="ok")):
+            crs_utils.apply_patch_build(patch_file, response_dir, "test-builder")
+        assert (response_dir / "rebuild_id").read_text() == "1"
+
+        self._build_results(mock_requests, 1, 2)
+        with patch.dict("os.environ", _rebuild_env(tmp_path, 2, stderr="error")):
+            crs_utils.apply_patch_build(patch_file, response_dir, "test-builder")
+        assert (response_dir / "retcode").read_text() == "1"
+        assert (response_dir / "stderr.log").read_text() == "error"
+        assert not (response_dir / "rebuild_id").exists()
+
+    def test_build_project_error_leaves_no_results(self, crs_utils, tmp_path):
+        response_dir = tmp_path / "resp"
+        response_dir.mkdir()
+        (response_dir / "retcode").write_text("0")
+        (response_dir / "rebuild_id").write_text("1")
+        (response_dir / "notes.txt").write_text("keep")
+
+        with pytest.raises(RuntimeError):
+            crs_utils.build_project(response_dir, fuzz_proj_dir=tmp_path / "missing")
+
+        assert [p.name for p in response_dir.iterdir()] == ["notes.txt"]
+
+    def test_unavailable_builder_keeps_no_test_output(self, crs_utils, tmp_path):
+        patch_file = tmp_path / "p.diff"
+        patch_file.write_text("")
+        response_dir = tmp_path / "resp"
+        response_dir.mkdir()
+        for name in ("stdout.log", "exit_code"):
+            (response_dir / name).write_text("old")
+
+        with patch.object(crs_utils, "_submit_and_poll", return_value=None):
+            crs_utils.apply_patch_test(patch_file, response_dir, "test-builder")
+
+        names = sorted(p.name for p in response_dir.iterdir())
+        assert names == ["retcode", "stderr.log"]
+
+    @patch("libCRS.libCRS.local.http_requests")
+    def test_pov_without_output(self, mock_requests, crs_utils, tmp_path):
+        """Old logs are removed, but the rebuild_id of a build is kept."""
+        pov_file = tmp_path / "pov_input"
+        pov_file.write_bytes(b"povdata")
+        response_dir = tmp_path / "resp"
+        response_dir.mkdir()
+        (response_dir / "stderr.log").write_text("AddressSanitizer: old crash")
+        (response_dir / "rebuild_id").write_text("1")
+        mock_requests.post.return_value = _mock_response(
+            json_data={"exit_code": 0, "stdout": "", "stderr": ""}
+        )
+
+        crs_utils.run_pov(pov_file, "fuzz", response_dir, "1", "test-runner")
+
+        names = sorted(p.name for p in response_dir.iterdir())
+        assert names == ["rebuild_id", "retcode"]
+
+
 class TestDiffAgainstBase:
     """_diff_against_base produces a root-relative, git-apply-able diff."""
 

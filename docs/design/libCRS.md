@@ -451,6 +451,8 @@ $ libCRS get-service-domain my-analyzer
 
 These commands communicate with the framework-injected builder and runner sidecars to apply patches, rebuild, run PoVs, and run tests. The sidecars are always available during the run phase — CRS developers do not need to declare them in `crs.yaml`.
 
+A response directory can be used again: each command first removes the result files that it left there before.
+
 The `BUILDER_MODULE` environment variable (framework-injected as `builder-sidecar`) is used for DNS resolution. The `--builder` flag is optional and only needed to override the default.
 
 #### `apply-patch-build` ✅
@@ -470,7 +472,7 @@ $ libCRS apply-patch-build <patch_path> <response_dir> [--builder-name <name>]
 
 The command exits with the build's exit code (0 = success, non-zero = failure). The response directory contains:
 - `retcode` — Exit code (0 = success)
-- `rebuild_id` — The rebuild identifier for use with `run-pov`
+- `rebuild_id` — The rebuild identifier for use with `run-pov` (only after a successful build)
 - `stdout.log` / `stderr.log` — Build output
 
 **Example:**
