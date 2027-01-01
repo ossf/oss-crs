@@ -21,6 +21,22 @@ _FUZZ_PROJ_MOUNT = Path("/OSS_CRS_FUZZ_PROJ")
 _TARGET_SOURCE_MOUNT = Path("/OSS_CRS_TARGET_SOURCE")
 
 
+# Files that the builder and runner commands write to their response directory.
+_RUN_RESULT_FILES = ("retcode", "stdout.log", "stderr.log")
+_TEST_RESULT_FILES = (*_RUN_RESULT_FILES, "exit_code")
+_BUILD_RESULT_FILES = (*_TEST_RESULT_FILES, "rebuild_id")
+
+
+def _clear_results(response_dir: Path, names: tuple[str, ...]) -> None:
+    """Remove the results of an earlier call that used the same response_dir.
+
+    Not every call writes every file. A failed build writes no rebuild_id, for
+    example, so the one of an earlier build would look like its result.
+    """
+    for name in names:
+        (Path(response_dir) / name).unlink(missing_ok=True)
+
+
 def _get_build_out_dir() -> Path:
     return Path(get_env("OSS_CRS_BUILD_OUT_DIR"))
 
@@ -309,6 +325,7 @@ class LocalCRSUtils(CRSUtils):
         rebuild_id: "int | None" = None,
     ) -> int:
         """Apply a target-source patch and rebuild via the builder sidecar."""
+        _clear_results(response_dir, _BUILD_RESULT_FILES)
         return self._submit_build(
             response_dir,
             target_source_patch_path=patch_path,
@@ -337,6 +354,7 @@ class LocalCRSUtils(CRSUtils):
                 "At least one of fuzz_proj_dir or target_source_dir must be provided"
             )
 
+        _clear_results(response_dir, _BUILD_RESULT_FILES)
         tmp_patches: list[Path] = []
 
         def _stage_patch(base_mount: Path, src_dir: Path, label: str) -> Path:
@@ -526,6 +544,7 @@ class LocalCRSUtils(CRSUtils):
         builder: "str | None" = None,
     ) -> int:
         """Run a POV binary against a specific rebuild's output via the runner sidecar."""
+        _clear_results(response_dir, _RUN_RESULT_FILES)
         builder = self._resolve_runner(builder)
         if not self._wait_for_service_health(builder):
             response_dir.mkdir(parents=True, exist_ok=True)
@@ -588,6 +607,7 @@ class LocalCRSUtils(CRSUtils):
         builder: "str | None" = None,
     ) -> int:
         """Apply a target-source patch and run the project's bundled test.sh."""
+        _clear_results(response_dir, _TEST_RESULT_FILES)
         builder = self._resolve_builder(builder)
         crs_name = os.environ.get("OSS_CRS_NAME", "unknown")
         cpuset = os.environ.get("OSS_CRS_CPUSET", "")
