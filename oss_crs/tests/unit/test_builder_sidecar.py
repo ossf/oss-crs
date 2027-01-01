@@ -324,6 +324,49 @@ class TestRunEphemeralBuild:
             or "timeout" in result["stderr"].lower()
         )
 
+    def test_timeout_while_reading_response_body(self, tmp_path):
+        """Docker answers /wait at once, so the timeout is a ConnectionError."""
+        import requests.exceptions
+        import urllib3.exceptions
+
+        client, container = self._make_mock_client()
+        container.wait.side_effect = requests.exceptions.ConnectionError(
+            urllib3.exceptions.ReadTimeoutError(MagicMock(), "/wait", "Read timed out.")
+        )
+        with patch("docker_ops.docker.from_env", return_value=client):
+            result = run_ephemeral_build(
+                "base:latest",
+                1,
+                TEST_BUILDER_NAME,
+                "test-crs",
+                b"patch",
+                tmp_path,
+                timeout=5,
+            )
+        assert result["exit_code"] == 1
+        assert result["rebuild_id"] == 1
+        container.kill.assert_called_once_with()
+        container.remove.assert_called_once_with(force=True)
+
+        # libCRS reads the logs from the output directory.
+        output_dir = tmp_path / "test-crs" / "1"
+        assert "build output" in (output_dir / "stdout.log").read_text()
+        assert "Timed out after 5 seconds" in (output_dir / "stderr.log").read_text()
+
+    def test_lost_docker_connection_is_not_a_timeout(self, tmp_path):
+        import requests.exceptions
+
+        client, container = self._make_mock_client()
+        container.wait.side_effect = requests.exceptions.ConnectionError("gone")
+        with (
+            patch("docker_ops.docker.from_env", return_value=client),
+            pytest.raises(requests.exceptions.ConnectionError),
+        ):
+            run_ephemeral_build(
+                "base:latest", 1, TEST_BUILDER_NAME, "test-crs", b"patch", tmp_path
+            )
+        container.remove.assert_called_once_with(force=True)
+
     def test_creates_output_directory(self, tmp_path):
         """On success, output directory is created under rebuild_out_dir/{crs_name}/{rebuild_id}/."""
         client, _ = self._make_mock_client(exit_code=0)
