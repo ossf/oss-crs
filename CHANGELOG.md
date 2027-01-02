@@ -8,6 +8,7 @@ stricter subset of Keep a Changelog).
 
 ### Changed
 
+- Compose `memory` values that resolve to zero bytes (for example `0G`, `0M` or `0.5B`) are now rejected during config validation. Previously they passed validation and only failed later, when the CRS cgroup was created with `memory.max` set to 0.
 - Auditing CRS type: does not require a target harness and produces bug-candidates
 - `oss-crs export` and `oss-crs import` commands — imports/exports docker images/CRS source code to transfer to another host.
 - Run-phase modules now default to `target_dependent: true`, so their images are built once per target during `build-target`. Set `target_dependent: false` for modules that can be built once during `prepare`.
