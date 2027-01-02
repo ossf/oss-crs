@@ -141,6 +141,33 @@ def git_trust_env(config_dir: Path):
                 os.environ[key] = value
 
 
+def _hash_directory_contents(root: Path) -> str:
+    """Return a short hash of every file under root, skipping .git.
+
+    Each entry contributes its relative path; regular files also contribute
+    their permission bits and bytes, and symlinks their link target. Entries
+    are visited in sorted order so the result is stable across runs.
+    """
+    hasher = hashlib.sha256()
+    for path in sorted(root.rglob("*"), key=lambda item: item.as_posix()):
+        relative = path.relative_to(root)
+        if ".git" in relative.parts:
+            continue
+        if path.is_symlink():
+            hasher.update(f"link:{relative.as_posix()}\0".encode())
+            hasher.update(os.readlink(path).encode())
+            continue
+        if not path.is_file():
+            continue
+        hasher.update(f"file:{relative.as_posix()}\0".encode())
+        hasher.update(str(stat.S_IMODE(path.stat().st_mode)).encode())
+        hasher.update(b"\0")
+        with path.open("rb") as stream:
+            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                hasher.update(chunk)
+    return hasher.hexdigest()[:12]
+
+
 def extract_name_from_proj_path(proj_path: str) -> str:
     return Path(proj_path).name
 
@@ -392,24 +419,7 @@ class Target:
 
     def __get_proj_hash(self) -> str:
         """Hash every project input that can affect an OSS-Fuzz build."""
-        hasher = hashlib.sha256()
-        for path in sorted(self.proj_path.rglob("*"), key=lambda item: item.as_posix()):
-            relative = path.relative_to(self.proj_path)
-            if ".git" in relative.parts:
-                continue
-            if path.is_symlink():
-                hasher.update(f"link:{relative.as_posix()}\0".encode())
-                hasher.update(os.readlink(path).encode())
-                continue
-            if not path.is_file():
-                continue
-            hasher.update(f"file:{relative.as_posix()}\0".encode())
-            hasher.update(str(stat.S_IMODE(path.stat().st_mode)).encode())
-            hasher.update(b"\0")
-            with path.open("rb") as stream:
-                for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-                    hasher.update(chunk)
-        return hasher.hexdigest()[:12]
+        return _hash_directory_contents(self.proj_path)
 
     def get_project_repository_head(self) -> str | None:
         """Return HEAD of the Git checkout containing the OSS-Fuzz project."""
@@ -451,6 +461,8 @@ class Target:
         If the working directory is clean, returns the current commit hash.
         Otherwise, returns a hash combining the commit hash and the diff of changes.
         When no repo is available, delegates to __get_proj_hash().
+        When the source path is not a git work tree, or is a repository with
+        no commits yet, hashes the directory contents instead.
         """
         if self.repo_hash is not None:
             return self.repo_hash
@@ -462,8 +474,17 @@ class Target:
         # The repo may be user-provided and foreign-owned (e.g. root-owned
         # harness-gen artifacts), which trips git's dubious-ownership guard.
         with git_trust_env(self.work_dir):
-            repo = git.Repo(self.repo_path)
-            commit_hash = repo.head.commit.hexsha
+            try:
+                repo = git.Repo(self.repo_path)
+                commit_hash = repo.head.commit.hexsha
+            except git.InvalidGitRepositoryError:
+                return self.__fallback_to_content_hash("is not a git repository")
+            except ValueError:
+                # GitPython raises ValueError when HEAD points at a branch
+                # that has no commits yet (freshly `git init`-ed repo).
+                return self.__fallback_to_content_hash(
+                    "is a git repository with no commits"
+                )
 
             # Check if working directory is clean
             if not repo.is_dirty(untracked_files=True):
@@ -509,6 +530,15 @@ class Target:
 
             self.repo_hash = hasher.hexdigest()[:12]
             return self.repo_hash
+
+    def __fallback_to_content_hash(self, reason: str) -> str:
+        """Hash a non-git --target-source-path by its contents."""
+        log_warning(
+            f"Target source path {reason}; hashing its contents instead of "
+            f"using a commit hash: {self.repo_path}"
+        )
+        self.repo_hash = _hash_directory_contents(self.repo_path)
+        return self.repo_hash
 
     def __build_docker_image_with_repo(
         self,
