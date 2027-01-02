@@ -24,6 +24,25 @@ from .workdir import WorkDir
 CRS_YAML_PATH = "oss-crs/crs.yaml"
 
 
+def _get_origin_url(repo_path: Path) -> Optional[str]:
+    """Return the checkout's ``origin`` URL, or None if it has none."""
+    result = subprocess.run(
+        ["git", "remote", "get-url", "origin"],
+        cwd=repo_path,
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        return None
+    return result.stdout.strip() or None
+
+
+def _normalize_repo_url(url: str) -> str:
+    """Normalize spellings of the same remote (trailing '/' and '.git')."""
+    url = url.strip().rstrip("/")
+    return url.removesuffix(".git").rstrip("/")
+
+
 def init_crs_repo(
     name,
     repo_url: str,
@@ -84,6 +103,39 @@ def init_crs_repo(
             tasks.append(reset_task)
         else:
             tasks.append(clone_task)
+
+        # The checkout is keyed by entry name only, so it may still point at a
+        # previous `source.url`. Re-point it before fetching, or refuse when
+        # --offline means the configured repository cannot be fetched.
+        if dest_path.exists():
+            origin_url = _get_origin_url(dest_path)
+            if origin_url is not None and _normalize_repo_url(
+                origin_url
+            ) != _normalize_repo_url(repo_url):
+                if offline:
+                    return TaskResult(
+                        success=False,
+                        error=(
+                            f"CRS checkout at {dest_path} has origin {origin_url}, "
+                            f"but the compose file sets source.url to {repo_url}. "
+                            "Run without --offline to switch the checkout to the "
+                            "new URL, or remove the checkout."
+                        ),
+                    )
+                log_warning(
+                    f"CRS '{name}' source.url changed from {origin_url} to "
+                    f"{repo_url}; updating origin of {dest_path}."
+                )
+                tasks.insert(
+                    0,
+                    (
+                        "Git Set Remote URL",
+                        lambda progress: progress.run_command_with_streaming_output(
+                            cmd=["git", "remote", "set-url", "origin", repo_url],
+                            cwd=dest_path,
+                        ),
+                    ),
+                )
 
         with MultiTaskProgress(tasks, title=f"Init CRS: {name}") as progress:
             return progress.run_added_tasks()
